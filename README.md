@@ -1,269 +1,169 @@
-# ModelRoute — Intelligent LLM Model Router
+# ModelRoute
 
-**ModelRoute** is a self-hostable LLM routing control plane for optimizing free and low-cost provider quotas. It classifies prompts, applies an explicit routing policy, and fails over across Groq, Gemini, and OpenRouter.
-
-Built with **Next.js 16 (App Router)**, **TypeScript**, **Tailwind CSS**, **shadcn/ui**, **Upstash Redis**, and **Supabase (PostgreSQL)**.
-
----
-
-## 📐 System Architecture & Design
+One OpenAI-compatible endpoint for free AI models. ModelRoute picks a model for each prompt, checks the answer where it can be checked, and hands you a receipt that says why. It costs nothing: a model that is not on the free list is refused before a request is sent.
 
 ```
-                     ┌─────────────────────────────────────────┐
-                     │          Client / API Consumer          │
-                     │    (Playground UI / REST API Client)   │
-                     └────────────────────┬────────────────────┘
-                                          │
-                                          ▼
-                     ┌─────────────────────────────────────────┐
-                     │           Next.js API Gateway           │
-                     │          (POST /api/route)              │
-                     └────────────────────┬────────────────────┘
-                                          │
-       ┌──────────────────────────────────┼──────────────────────────────────┐
-       │                                  │                                  │
-       ▼                                  ▼                                  ▼
-┌───────────────┐              ┌────────────────────┐              ┌───────────────────┐
-│ Zod Boundary  │              │  Upstash Rate Limit│              │  API Key Vault    │
-│ Validation    │              │ (Burst & Budget)   │              │  (SHA-256 Auth)   │
-└───────┬───────┘              └──────────┬─────────┘              └─────────┬─────────┘
-        │                                 │                                  │
-        └─────────────────────────────────┼──────────────────────────────────┘
-                                          │
-                                          ▼
-                     ┌─────────────────────────────────────────┐
-                     │            Classifier Layer             │
-                     │   (Rules / LLM / Hybrid Intent Tag)     │
-                     └────────────────────┬────────────────────┘
-                                          │
-                                          ▼
-                     ┌─────────────────────────────────────────┐
-                     │          Routing Policy Engine          │
-                     │ (Candidate Ranking & Fallback Ordering) │
-                     └────────────────────┬────────────────────┘
-                                          │
-                                          ▼
-                     ┌─────────────────────────────────────────┐
-                     │         Circuit Breaker Manager         │
-                     │    (CLOSED ➔ OPEN ➔ HALF_OPEN State)     │
-                     └────────────────────┬────────────────────┘
-                                          │
-        ┌─────────────────────────────────┼─────────────────────────────────┐
-        │                                 │                                 │
-        ▼                                 ▼                                 ▼
-┌───────────────┐                 ┌───────────────┐                 ┌───────────────┐
-│ Groq Provider │                 │Gemini Provider│                 │OpenRouter     │
-│ (GPT-OSS)     │                 │ (Flash)       │                 │(Free Models)  │
-└───────┬───────┘                 └───────┬───────┘                 └───────┬───────┘
-        │                                 │                                 │
-        └─────────────────────────────────┼─────────────────────────────────┘
-                                          │
-                                          ▼
-                     ┌─────────────────────────────────────────┐
-                     │   Streaming Output & Request Logging    │
-                     │   (SSE Stream + Supabase Audit Logs)    │
-                     └─────────────────────────────────────────┘
+Routing receipt                         b537f885
+------------------------------------------------
+GPT-OSS 120B
+It passed 46 of 50 of your code checks.
+
+1  gemini-3.8-flash               Failed its check
+2  openai/gpt-oss-120b            Answered
+
+✓  Passes your tests: 3 assertions passed.
+------------------------------------------------
+Time                                       2.9 s
+Total                                      $0.00
 ```
 
----
+(An example. Your numbers come from your own requests.)
 
-## 🗝 Key Features & System Architecture
+## Start
 
-### 1. Multi-Mode Task Classification
-
-- **Rules-Based Engine**: Ultra-fast deterministic regex, keyword, and structural pattern matching across 8 task intent categories:
-  - `code_generation`, `summarization`, `extraction`, `creative_writing`, `reasoning`, `simple_qa`, `translation`, `general`
-- **LLM-Based Classifier**: Dispatches to lightweight classifier models using strict structured message roles to prevent prompt injection.
-- **Hybrid Mode**: Evaluates rules first; falls back to LLM classification only when rule confidence is below threshold.
-
-### 2. Config-Driven Routing Engine
-
-- Maps task intent + priority policy (`quality`, `fast`, `cheap`) to ranked model candidate chains.
-- Formulates transparent, audit-ready decision resolution strings (e.g., `task_type=code_generation, top_candidate=groq/llama-3.3-70b-versatile, reason=highest weight (10) for quality code_generation`).
-
-### 3. Provider Resilience & Circuit Breakers
-
-- **Circuit Breaker States**:
-  - `CLOSED`: Healthy state; requests pass through.
-  - `OPEN`: Provider failing (trips after N errors in window); automatically bypasses provider.
-  - `HALF_OPEN`: Cooldown elapsed; permits probe requests to test recovery.
-- **Exponential Backoff & Jitter**: Automatically retries transient 5xx/429 errors before attempting fallback candidates.
-
-### 4. Enterprise Security & Rate Limiting
-
-- **SHA-256 API Key Storage**: Issued keys (`mr_live_...`) are hashed prior to storage. Raw keys are revealed once upon creation.
-- **Two-Tier Rate Limiting**: Upstash Redis sliding window enforcement (15 RPM burst limit, 100 RPH budget limit).
-- **Privacy Controls**: Prompts are hashed with SHA-256 by default. Full prompt text logging is strictly opt-in.
-
----
-
-## ⚡ Evidence and limitations
-
-The repository includes a versioned 32-case classifier benchmark and a dry-run policy simulator. The current local baseline is **31/32 (96.9%)** on that suite; this is an engineering baseline, not a general language-understanding score. Provider latency, quality, throughput, and availability must be measured with configured credentials and a deployment benchmark. The classifier eval does not measure provider answer quality.
-
-ModelRoute is not a free hosted inference service. The application is free and MIT-licensed, but providers, Supabase, Redis, and deployment platforms may apply their own quotas or charges. Local development can run without Supabase or Redis in demo mode; production requires authentication, Supabase persistence, provider credentials, and Upstash Redis for distributed rate limiting and circuit state.
-
-### Reproducible local evidence
+You need Node 22.13 or newer.
 
 ```bash
-npm test
-npm run lint
-npm run benchmark:classifier
-npm run build
-```
-
-The benchmark reports overall accuracy, per-task accuracy, and confusion pairs. Provider quality and latency benchmarks are intentionally separate because they require live credentials and would otherwise produce misleading results.
-
-For a live end-to-end run against a local or deployed ModelRoute instance:
-
-```bash
-MODELROUTE_URL=http://localhost:3000 \
-MODELROUTE_API_KEY=mr_live_your_key \
-BENCHMARK_ITERATIONS=1 \
-npm run benchmark:routing
-```
-
-This emits JSON with request errors, p50/p95 latency, selected providers, fallback rate, token usage, and reported cost. `qualityScore` remains `null` until a declared judge or human review is supplied.
-
----
-
-## 📊 Benchmark Model Catalog
-
-| Provider       | Model ID                                 |    Tier     | Context Window | Best For                   |   Free Quota    |
-| :------------- | :--------------------------------------- | :---------: | :------------: | :------------------------- | :-------------: |
-| **Groq**       | `llama-3.3-70b-versatile`                |   Quality   |      131K      | Complex Code & Reasoning   |     30 RPM      |
-| **Groq**       | `llama-3.1-8b-instant`                   |    Speed    |      131K      | Ultra-Low Latency Q&A      |     30 RPM      |
-| **Gemini**     | `gemini-2.0-flash`                       |   Quality   |       1M       | Summarization & Analysis   |     15 RPM      |
-| **Gemini**     | `gemini-2.0-flash-lite`                  |  Balanced   |       1M       | Fast Multimodal Tasks      |     15 RPM      |
-| **OpenRouter** | `openrouter/free`                        | Free router |     Varies     | Hosted free-model fallback | Provider limits |
-| **OpenRouter** | `deepseek/deepseek-r1:free`              |  Reasoning  |      163K      | Reasoning and analysis     | Provider limits |
-| **OpenRouter** | `meta-llama/llama-3.3-70b-instruct:free` |   Quality   |      131K      | Code and general tasks     | Provider limits |
-
----
-
-## 🛠 Tech Stack
-
-- **Framework**: Next.js 16 (App Router with Turbopack)
-- **Language**: TypeScript (Strict Mode)
-- **UI Components**: Tailwind CSS v4, shadcn/ui, Lucide Icons, Plus Jakarta Sans & Fira Code typography
-- **Data Visualizations**: Recharts
-- **Database & Auth**: Supabase (PostgreSQL with RLS policies enabled on all tables)
-- **Rate Limiting**: Upstash Redis (`@upstash/ratelimit`)
-- **Testing**: Vitest (core routing and resilience tests)
-
----
-
-## 🚀 Quick Start Guide
-
-### 1. Clone & Install Dependencies
-
-```bash
-git clone https://github.com/your-username/ModelRoute.git
+git clone https://github.com/cax6505/ModelRoute.git
 cd ModelRoute
 npm install
+npm run local
 ```
 
-### 2. Environment Configuration (`.env.local`)
+The dashboard opens at `http://localhost:3000/dashboard`. There is no account, password or database to set up. One model works without any key, with short answers and two requests a minute. Add free keys on the **Models** page for the rest.
 
-Create a `.env.local` file in the root directory. Copy `.env.example` first. The provider keys are the only required values for a local demo; Supabase and Upstash are required for persisted production behavior.
+## Use it from your code
 
-```env
-# Supabase Database
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+Any OpenAI client works:
 
-# LLM Providers
-GROQ_API_KEY=gsk_your_groq_api_key
-GEMINI_API_KEY=your_gemini_api_key
-OPENROUTER_API_KEY=sk-or-v1-your_openrouter_key
+```python
+from openai import OpenAI
 
-# Upstash Redis Rate Limiting
-UPSTASH_REDIS_REST_URL=https://your-redis.upstash.io
-UPSTASH_REDIS_REST_TOKEN=your-upstash-token
+client = OpenAI(base_url="http://localhost:3000/v1", api_key="local")
 
-# App Config
-MODELROUTE_DASHBOARD_API_KEY=replace-with-a-long-random-secret
-CLASSIFIER_MODE=rules
-MAX_PROMPT_LENGTH=32000
-LOG_FULL_PROMPTS=false
+answer = client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "What is DNS?"}],
+)
 ```
 
-### 3. Database Schema Setup
+| `model` | What it does |
+| --- | --- |
+| `auto` | Best answer, based on evidence |
+| `auto:fast` | Lowest response time |
+| `auto:cheap` | Spends the most plentiful free allowance first |
+| `groq/openai/gpt-oss-120b` | One model you name. `GET /v1/models` lists them |
 
-Execute the PostgreSQL migrations in [schema.sql](src/lib/db/schema.sql) inside your Supabase SQL Editor.
+Streaming, tool calls and `response_format` work. On your own computer any API key is accepted. On a server, create one on the **API keys** page.
 
-### 4. Run Development Server
+### Ask for a checked answer
+
+Add `verify` to a request:
 
 ```bash
-npm run dev
+curl http://localhost:3000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "auto",
+    "messages": [{"role": "user", "content": "Write a JavaScript function add(a, b)."}],
+    "verify": { "mode": "strict", "tests": "assert(add(2, 3) === 5)" }
+  }'
 ```
 
-Navigate to [http://localhost:3000/dashboard](http://localhost:3000/dashboard) to open the Playground Studio.
+| Field | Meaning |
+| --- | --- |
+| `mode` | `auto` checks what it can. `strict` also holds a stream back until it passes. `off` skips checks |
+| `tests` | JavaScript assertions, run against the answer in a sandbox with no network or files |
+| `json`, `jsonSchema` | The answer must be JSON, or match a schema. `response_format` sets these for you |
+| `contains` | Text the answer must include |
 
-### 5. Run Unit Tests
+If a check fails, the next model is tried. If nothing can be checked, the result is `unchecked`, never a guess. The receipt comes back in the `modelroute` field.
+
+## How it chooses
+
+1. **Sort.** Rules decide what kind of task the prompt is, such as code, extraction or reasoning.
+2. **Rank.** Models are ordered by how often they have passed that kind of task for you. A model with no record starts from an estimate based on its size, and evidence soon outweighs it.
+3. **Budget.** A quota ledger tracks what is left of each free allowance, using published limits and the ones providers reveal in their replies. Models that are out are skipped.
+4. **Check and retry.** Failed checks, outages and rate limits move on to the next model.
+
+If you prefer to decide yourself, set a fixed order on the **Routing policy** page.
+
+### Night Shift
+
+Free limits reset every day whether you use them or not. Night Shift spends what is left, shortly before the reset, re-running a sample of your own prompts on other models and scoring the answers. A fifth of each allowance is always kept for you.
+
+It is **off by default**. When it is on, prompts are saved in your own database and sent to the other providers you have connected. Prompts that look like they contain a password or API key are left out. This catches common formats, not every secret, and personal details are not detected, so leave it off for private work. Switching it off also stops a run in progress.
+
+## Free models
+
+Checked on 25 December 2026.
+
+| Provider | Models | Free limit | Key |
+| --- | --- | --- | --- |
+| OVHcloud | Qwen 3.8 27B | 2 requests a minute, 500-token answers | None |
+| [Groq](https://console.groq.com/keys) | GPT-OSS 120B, GPT-OSS 20B, Qwen 3.8 27B | 100 requests a day per model | Free |
+| [Google Gemini](https://aistudio.google.com/apikey) | Gemini 3.8 Flash, 4 Hydrogen, 3.6 Flash, Helium, 3.5 Flash-Lite, 3.1 Flash-Lite, Gemma 4 31B | Shown in AI Studio, learned as you go | Free |
+| [OpenRouter](https://openrouter.ai/settings/keys) | Nemotron 3 Ultra, GLM 5.3, Gemma 4 31B, and any new `:free` model | 50 requests a day in total | Free |
+| [Cloudflare Workers AI](https://dash.cloudflare.com/profile/api-tokens) | GPT-OSS 120B, GPT-OSS 20B, GLM 4.7 Flash, Gemma 4 26B | 10,000 Neurons a day | Free |
+| [NVIDIA API Catalog](https://build.nvidia.com/settings/api-keys) | Kimi K3.1 Pro, Nemotron 3 Ultra, GLM 5.3 Flash, Qwen 4 35B | Not published. For prototyping only | Free |
+
+Some of these stay free only while your account does: keep billing off for the Gemini project, and stay on the free plan at Groq and Cloudflare. ModelRoute cannot see your billing settings. Google uses free-tier prompts to improve its products.
+
+## Observatory
+
+Providers change free models without notice. The [observatory](src/lib/observatory) gives them all the same ten prompts and publishes the results at `/observatory`. A GitHub Actions job runs it daily. To turn that on, add your provider keys as repository secrets. It uses about ten requests per model, so separate keys are a good idea.
 
 ```bash
+npm run observatory -- --providers=groq --dry-run
+```
+
+## Host it
+
+**Your own server.** `npm run build`, then run `.next/standalone/server.js` with `.next/static` and `public` copied next to it. (The `dist/` folder is only for the `modelroute` command and does not run on its own.) Set `MODELROUTE_DASHBOARD_API_KEY`.
+
+**Vercel.** Import the repository and set:
+
+| Variable | Why |
+| --- | --- |
+| `MODELROUTE_DASHBOARD_API_KEY` | Dashboard password, asked once per device. Use a long random value |
+| `DATABASE_URL` | A Postgres connection string. Neon and Supabase have free plans. Without it, data is lost between runs |
+| `CRON_SECRET` | Lets Vercel's scheduler start Night Shift |
+| Provider keys | The Models page cannot save keys on Vercel |
+
+Tables are created on first start. [.env.example](.env.example) lists every setting.
+
+### Upgrading from the first version
+
+Supabase is now used as plain Postgres: set `DATABASE_URL` to its connection string in place of the URL, anon and service-role keys. Existing API keys and request logs are imported once. Upstash is no longer needed.
+
+## Develop
+
+```bash
+npm run dev        # http://127.0.0.1:3000
 npm test
+npm run lint
+npm run package    # production build in dist/
 ```
 
----
+`dev`, `test` and `build` first check the installed packages and repair them if needed. On a Mac, keep the project outside Desktop and Documents if iCloud syncs them: when the disk is nearly full, macOS moves files there off the disk and everything that reads them stalls. The generated folders are marked so iCloud skips them, but your source files and `.git` are not.
 
-## 📡 API Reference
+| Folder | What is in it |
+| --- | --- |
+| `src/lib/core` | Routing, quota, evidence, checks and Night Shift. No Next.js imports |
+| `src/lib/providers` | The free-model catalog and one client for every provider |
+| `src/lib/store` | SQLite and Postgres behind one interface |
+| `src/lib/observatory` | The fixed test set and its scoring |
+| `src/app` | API routes, dashboard and public pages |
 
-### Unified Route Endpoint (`POST /api/route`)
+To add a model, edit [catalog.ts](src/lib/providers/catalog.ts) and link the provider's own page that says it is free. The interface follows [docs/DESIGN.md](docs/DESIGN.md).
 
-**Request Body**:
+## Limits worth knowing
 
-```json
-{
-  "prompt": "Write a Python function to check if a number is prime",
-  "priority": "quality",
-  "stream": false
-}
-```
+- Free tiers can change or disappear at any time.
+- Checks cover JavaScript tests, code that compiles, JSON and required text. They cannot tell whether an essay is good. Your ratings and Night Shift fill that gap, less precisely.
+- Code tests run JavaScript only.
+- ModelRoute is made for one person or a small team, not for reselling free tiers.
 
-### OpenAI-compatible endpoint (`POST /api/v1/chat/completions`)
+## License
 
-Existing OpenAI-style clients can send `messages`, `priority`, and an optional `idempotency_key`. Non-streaming completions are translated to the standard `chat.completion` response shape; native ModelRoute SSE remains available at `/api/route`.
-
-```bash
-curl http://localhost:3000/api/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer mr_live_your_key' \
-  -d '{"messages":[{"role":"user","content":"Summarize this architecture."}],"priority":"quality"}'
-```
-
-### Policy simulator
-
-`POST /api/rules/simulate` classifies a prompt and resolves the current candidate chain without invoking a provider. The Routing Policy screen uses this endpoint to preview policy changes safely.
-
-**Response**:
-
-```json
-{
-  "content": "def is_prime(n: int) -> bool: ...",
-  "routingDecision": {
-    "taskType": "code_generation",
-    "classifierMode": "rules",
-    "classifierConfidence": 0.86,
-    "provider": "groq",
-    "model": "llama-3.3-70b-versatile",
-    "reason": "task_type=code_generation, priority=quality, top_candidate=groq/llama-3.3-70b-versatile",
-    "fallbacksConsidered": [
-      { "provider": "gemini", "model": "gemini-2.0-flash" },
-      { "provider": "openrouter", "model": "openrouter/free" }
-    ],
-    "latencyMs": 592,
-    "inputTokens": 48,
-    "outputTokens": 22,
-    "estimatedCostUsd": 0.0000457
-  }
-}
-```
-
----
-
-## 📄 License
-
-Distributed under the MIT License. See `LICENSE` for details.
+[MIT](LICENSE)
