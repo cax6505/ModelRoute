@@ -4,8 +4,11 @@ import type { ZodError, ZodTypeAny, z } from "zod";
 import { GatewayError, type GatewayInput, type GatewayStream } from "@/lib/core/gateway";
 import { logger } from "@/lib/logger";
 import {
+  addressOf,
   authorizeCaller,
   authorizeOwner,
+  authorizeViewer,
+  DAY_MS,
   withinRate,
   type AuthResult,
 } from "@/lib/middleware/auth";
@@ -104,28 +107,63 @@ export function openAIErrorResponse(error: unknown): Response {
   );
 }
 
-export function requireOwner(request: Request): void {
-  const auth = authorizeOwner(request);
-  if (!auth.ok) throw new HttpError(auth.status, "unauthorized", auth.error);
-}
-
-/** Wrap a dashboard endpoint: owner only, errors handled. */
-export const ownerRoute =
+const guarded =
+  (authorize: (request: Request) => AuthResult) =>
   (handler: (request: Request) => Promise<Response>) =>
   async (request: Request): Promise<Response> => {
     try {
-      requireOwner(request);
+      const auth = authorize(request);
+      if (!auth.ok) throw new HttpError(auth.status, "unauthorized", auth.error);
       return await handler(request);
     } catch (error) {
       return errorResponse(error);
     }
   };
 
+/** Wrap an endpoint that changes something or shows private data. */
+export const ownerRoute = guarded(authorizeOwner);
+/** Wrap an endpoint that visitors to a hosted server may use too. */
+export const viewerRoute = guarded(authorizeViewer);
+
+/** Visitors share the owner's free limits, so each one gets a small part. */
+const VISITOR_RPM = 10;
+const VISITOR_RPD = 50;
+const ALL_VISITORS_RPM = 30;
+
+async function limitVisitor(request: Request): Promise<Record<string, string>> {
+  const address = addressOf(request);
+  const minute = await withinRate(`visitor:${address}`, VISITOR_RPM);
+  const checks = minute.ok
+    ? [
+        minute,
+        await withinRate("visitors", ALL_VISITORS_RPM),
+        await withinRate(`visitor:${address}`, VISITOR_RPD, DAY_MS),
+      ]
+    : [minute];
+  const over = checks.find((check) => !check.ok);
+  if (over) {
+    throw new HttpError(
+      429,
+      "rate_limited",
+      over === checks[2]
+        ? "You have reached today's limit for visitors. Run ModelRoute on your own computer to keep going."
+        : "Too many requests just now. Wait a minute and try again.",
+      { "Retry-After": String(Math.ceil(over.retryAfterMs / 1000)) },
+    );
+  }
+  return {
+    "X-RateLimit-Limit": String(VISITOR_RPM),
+    "X-RateLimit-Remaining": String(minute.remaining),
+  };
+}
+
 export async function requireCaller(
   request: Request,
+  options?: { visitors?: boolean },
 ): Promise<{ auth: Extract<AuthResult, { ok: true }>; headers: Record<string, string> }> {
-  const auth = await authorizeCaller(request);
+  const auth = await authorizeCaller(request, options);
   if (!auth.ok) throw new HttpError(auth.status, "unauthorized", auth.error);
+  if (auth.method === "visitor") return { auth, headers: await limitVisitor(request) };
   const limit = auth.rpm ?? OWNER_RPM;
   const rate = await withinRate(`caller:${auth.keyId ?? "owner"}`, limit);
   const headers = {

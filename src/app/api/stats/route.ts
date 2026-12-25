@@ -1,4 +1,4 @@
-import { ownerRoute } from "@/lib/api/http";
+import { viewerRoute } from "@/lib/api/http";
 import { getStore } from "@/lib/store";
 
 const DAYS = { "24h": 1, "7d": 7, "30d": 30 } as const;
@@ -71,7 +71,7 @@ async function stats(period: keyof typeof DAYS) {
 
 export type Stats = Awaited<ReturnType<typeof stats>>;
 
-export const GET = ownerRoute(async (request) => {
+export const GET = viewerRoute(async (request) => {
   const period = new URL(request.url).searchParams.get("period") ?? "7d";
   return Response.json(await stats(period in DAYS ? (period as keyof typeof DAYS) : "7d"));
 });

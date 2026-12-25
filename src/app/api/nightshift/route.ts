@@ -1,5 +1,4 @@
-import { ownerRoute, readBody } from "@/lib/api/http";
-import { isServerless } from "@/lib/config/runtime";
+import { ownerRoute, readBody, viewerRoute } from "@/lib/api/http";
 import { LEARN_SETTING, loadRoutingState } from "@/lib/core/gateway";
 import {
   providersDue,
@@ -52,7 +51,6 @@ async function status() {
       ? Math.min(...resets) - 60 * 60_000
       : Math.max(now, Math.min(...resets) - 60 * 60_000),
     dueNow: providersDue(now, 60 * 60_000),
-    needsCron: isServerless() && !process.env.CRON_SECRET,
   };
 }
 
@@ -61,7 +59,7 @@ const total = (results: Record<string, { trials: number }>) =>
 
 export type NightShiftStatus = Awaited<ReturnType<typeof status>>;
 
-export const GET = ownerRoute(async () => Response.json(await status()));
+export const GET = viewerRoute(async () => Response.json(await status()));
 
 export const POST = ownerRoute(async (request) => {
   const { action } = await readBody(request, NightShiftActionSchema);

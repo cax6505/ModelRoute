@@ -1,9 +1,9 @@
-import { HttpError, ownerRoute, readBody } from "@/lib/api/http";
+import { HttpError, ownerRoute, readBody, viewerRoute } from "@/lib/api/http";
 import { isFreeModel } from "@/lib/providers/catalog";
 import { PolicySchema } from "@/lib/schemas";
 import { getStore } from "@/lib/store";
 
-export const GET = ownerRoute(async () =>
+export const GET = viewerRoute(async () =>
   Response.json({ policies: await (await getStore()).listPolicies() }),
 );
 

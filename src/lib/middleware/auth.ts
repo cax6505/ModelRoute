@@ -1,88 +1,29 @@
 /**
- * Who may call what.
+ * Who may call what. There is no sign-in.
  *
- * - Dashboard and settings: a signed session cookie.
- * - Model requests: an API key, or the dashboard session.
- * - Local mode: no sign-in for requests made on this machine.
+ * - Owner: anyone using the server on the computer it runs on. Full control.
+ * - Visitor: everyone else, on a hosted server. May try the playground, within
+ *   limits, and look at models and results. Cannot change or read private data.
+ * - API key: model requests only, so a leaked key cannot create more keys.
  *
- * API keys cannot reach settings, so a leaked key cannot create more keys.
+ * To manage a hosted server, run ModelRoute on your own computer with the
+ * same DATABASE_URL.
  */
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isLocalMode } from "@/lib/config/runtime";
 import { logger } from "@/lib/logger";
 import { getStore, usageKey } from "@/lib/store";
 
 const log = logger.child({ component: "auth" });
-export const SESSION_COOKIE = "modelroute_session";
-const DAY_MS = 86_400_000;
-const SESSION_MS = 90 * DAY_MS;
 const MINUTE_MS = 60_000;
+export const DAY_MS = 86_400_000;
 
 export type AuthResult =
-  | { ok: true; method: "local" | "session" | "key"; keyId: string | null; rpm: number | null }
+  | { ok: true; method: "local" | "visitor" | "key"; keyId: string | null; rpm: number | null }
   | { ok: false; status: 401 | 403 | 503; error: string };
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-
-function safeEqual(a: string, b: string): boolean {
-  // Hash first so the comparison does not reveal the length.
-  return timingSafeEqual(
-    createHash("sha256").update(a).digest(),
-    createHash("sha256").update(b).digest(),
-  );
-}
-
-// ─── Sessions ────────────────────────────────────────────────
-
-const sign = (payload: string, secret: string) =>
-  createHmac("sha256", `modelroute-session:${secret}`).update(payload).digest("hex");
-
-export function createSession(now = Date.now()): string {
-  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY ?? "";
-  const payload = `${now + SESSION_MS}.${randomBytes(8).toString("hex")}`;
-  return `${payload}.${sign(payload, secret)}`;
-}
-
-export function isSessionValid(token: string | undefined, now = Date.now()): boolean {
-  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY;
-  if (!secret || !token) return false;
-  const split = token.lastIndexOf(".");
-  if (split < 0) return false;
-  const payload = token.slice(0, split);
-  if (!safeEqual(sign(payload, secret), token.slice(split + 1))) return false;
-  return Number(payload.split(".")[0]) > now;
-}
-
-/** A fresh cookie when the current one is over a day old, so use keeps you signed in. */
-export function renewedSession(request: Request, now = Date.now()): string | null {
-  const token = readCookie(request, SESSION_COOKIE);
-  if (!isSessionValid(token, now)) return null;
-  const issuedAt = Number(token!.split(".")[0]) - SESSION_MS;
-  return now - issuedAt > DAY_MS ? sessionCookie(createSession(now), request) : null;
-}
-
-export const matchesPassword = (value: string) => {
-  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY;
-  return Boolean(secret) && safeEqual(value, secret!);
-};
-
-export function sessionCookie(value: string, request: Request): string {
-  const secure =
-    new URL(request.url).protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
-  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${
-    value ? SESSION_MS / 1000 : 0
-  }${secure ? "; Secure" : ""}`;
-}
-
-function readCookie(request: Request, name: string): string | undefined {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, ...value] = part.trim().split("=");
-    if (key === name) return value.join("=");
-  }
-  return undefined;
-}
 
 // ─── Request origin ──────────────────────────────────────────
 
@@ -96,7 +37,7 @@ function hostName(host: string | null): string {
   }
 }
 
-/** Blocks other websites from using a visitor's session or local server. */
+/** Blocks other websites from using this server through someone's browser. */
 export function isSameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return request.headers.get("sec-fetch-site") !== "cross-site";
@@ -125,59 +66,51 @@ function isLocalRequest(request: Request): boolean {
 
 // ─── Guards ──────────────────────────────────────────────────
 
-/** For the dashboard and every setting. */
+const LOCAL_ONLY = "This server only accepts requests from this computer.";
+
+/** For settings and anything private. */
 export function authorizeOwner(request: Request): AuthResult {
-  if (isLocalMode() && isLocalRequest(request)) {
-    return { ok: true, method: "local", keyId: null, rpm: null };
-  }
-  if (!process.env.MODELROUTE_DASHBOARD_API_KEY) {
-    if (isLocalMode()) {
-      return { ok: false, status: 403, error: "This server only accepts requests from this computer." };
-    }
+  if (!isLocalMode()) {
     return {
       ok: false,
-      status: 503,
-      error: "Set MODELROUTE_DASHBOARD_API_KEY to a long random value to open the dashboard.",
+      status: 403,
+      error: "This is a public site. Change its settings from your own computer.",
     };
   }
-  if (isSessionValid(readCookie(request, SESSION_COOKIE)) && isSameOrigin(request)) {
-    return { ok: true, method: "session", keyId: null, rpm: null };
-  }
-  return { ok: false, status: 401, error: "Sign in to the dashboard first." };
+  return isLocalRequest(request)
+    ? { ok: true, method: "local", keyId: null, rpm: null }
+    : { ok: false, status: 403, error: LOCAL_ONLY };
 }
 
-export interface SessionState {
-  authenticated: boolean;
-  /** Opened on this computer, so there is nothing to sign out of. */
-  local: boolean;
-  /** Why signing in is impossible, when it is. */
-  problem: string | null;
+/** For what a visitor to a hosted server may see and try. */
+export function authorizeViewer(request: Request): AuthResult {
+  const owner = authorizeOwner(request);
+  if (owner.ok || isLocalMode()) return owner;
+  return isSameOrigin(request)
+    ? { ok: true, method: "visitor", keyId: null, rpm: null }
+    : { ok: false, status: 403, error: "Other websites cannot use this server. Use an API key." };
 }
 
-export function sessionState(request: Request): SessionState {
-  const auth = authorizeOwner(request);
-  return {
-    authenticated: auth.ok,
-    local: auth.ok && auth.method === "local",
-    // A missing password is a setup problem, not a wrong one.
-    problem: !auth.ok && auth.status !== 401 ? auth.error : null,
-  };
-}
-
-/** For model requests. */
-export async function authorizeCaller(request: Request): Promise<AuthResult> {
+/** For model requests. Visitors are let in only where the caller says so. */
+export async function authorizeCaller(
+  request: Request,
+  { visitors = false }: { visitors?: boolean } = {},
+): Promise<AuthResult> {
   const header = request.headers.get("authorization");
   const owner = authorizeOwner(request);
   if (owner.ok) return owner;
+  if (visitors && !header) return authorizeViewer(request);
 
   const key = header?.match(/^Bearer\s+(mr_live_[a-f0-9]{64})$/i)?.[1];
   if (!key) {
     return {
       ok: false,
-      status: owner.status === 403 ? 403 : 401,
-      error: header
-        ? "That is not a ModelRoute API key. Keys start with mr_live_."
-        : "Add an Authorization header: Bearer mr_live_…",
+      status: isLocalMode() ? 403 : 401,
+      error: isLocalMode()
+        ? LOCAL_ONLY
+        : header
+          ? "That is not a ModelRoute API key. Keys start with mr_live_."
+          : "Add an Authorization header: Bearer mr_live_…",
     };
   }
   try {
@@ -199,21 +132,26 @@ export async function authorizeCaller(request: Request): Promise<AuthResult> {
   }
 }
 
-/** Count one hit and report whether it is within the limit for this minute. */
+/** The address a request came from, as reported by the host's proxy. */
+export const addressOf = (request: Request) =>
+  (request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "direct").slice(0, 64);
+
+/** Count one hit and report whether it is within the limit for this window. */
 export async function withinRate(
   bucket: string,
   limit: number,
+  windowMs: typeof MINUTE_MS | typeof DAY_MS = MINUTE_MS,
 ): Promise<{ ok: boolean; remaining: number; retryAfterMs: number }> {
   const now = Date.now();
-  const windowStart = Math.floor(now / MINUTE_MS) * MINUTE_MS;
-  const name = `${bucket}|minute`;
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  const name = `${bucket}|${windowMs === MINUTE_MS ? "minute" : "day"}`;
   const store = await getStore();
   const totals = await store.addUsage([{ bucket: name, windowStart, requests: 1 }]);
   const used = totals.get(usageKey(name, windowStart))?.requests ?? 1;
   return {
     ok: used <= limit,
     remaining: Math.max(0, limit - used),
-    retryAfterMs: windowStart + MINUTE_MS - now,
+    retryAfterMs: windowStart + windowMs - now,
   };
 }
 

@@ -2,9 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-/** Fired when the server says the session has ended. */
-export const SIGNED_OUT = "modelroute:signed-out";
-
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -16,7 +13,6 @@ export class ApiError extends Error {
 
 export async function readError(response: Response): Promise<ApiError> {
   const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-  if (response.status === 401) window.dispatchEvent(new Event(SIGNED_OUT));
   return new ApiError(
     typeof body?.error === "string" ? body.error : `The server answered with ${response.status}.`,
     response.status,

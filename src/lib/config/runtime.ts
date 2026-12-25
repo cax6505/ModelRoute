@@ -16,13 +16,12 @@ export const isServerless = () => Boolean(process.env.VERCEL);
 
 /**
  * Local mode means "running on your own machine": requests from this computer
- * need no sign-in. `npm run dev` always counts. A production build must opt in,
- * which the `modelroute` command does unless a password was given to it.
+ * have full control and nobody else gets in. `npm run dev` always counts. A
+ * production build must opt in, which the `modelroute` command does.
  */
 export function isLocalMode(): boolean {
   if (isServerless()) return false;
-  if (process.env.NODE_ENV !== "production") return true;
-  return process.env.MODELROUTE_LOCAL === "1" && !process.env.MODELROUTE_DASHBOARD_API_KEY;
+  return process.env.NODE_ENV !== "production" || process.env.MODELROUTE_LOCAL === "1";
 }
 
 export function dataDir(): string {

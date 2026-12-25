@@ -1,4 +1,4 @@
-import { ownerRoute, readBody } from "@/lib/api/http";
+import { viewerRoute, readBody } from "@/lib/api/http";
 import { circuitBreaker } from "@/lib/core/circuit-breaker";
 import { classifyWithRules } from "@/lib/core/classifier";
 import { estimateTokens, loadRoutingState } from "@/lib/core/gateway";
@@ -7,7 +7,7 @@ import { SimulationSchema } from "@/lib/schemas";
 import { getStore } from "@/lib/store";
 
 /** Show how a prompt would be routed without calling any model. */
-export const POST = ownerRoute(async (request) => {
+export const POST = viewerRoute(async (request) => {
   const { prompt, priority } = await readBody(request, SimulationSchema);
   const decision = rankModels({
     ...(await loadRoutingState(await getStore())),

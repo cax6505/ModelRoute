@@ -1,4 +1,4 @@
-import { getStore } from "@/lib/store";
+import { getStore, storageInfo } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     await getStore();
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, storage: storageInfo().temporary ? "temporary" : "permanent" });
   } catch {
     return Response.json({ ok: false, error: "The database is unavailable." }, { status: 503 });
   }

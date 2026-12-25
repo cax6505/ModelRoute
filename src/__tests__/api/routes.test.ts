@@ -2,17 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as chat } from "@/app/api/v1/chat/completions/route";
 import { GET as listModels } from "@/app/api/v1/models/route";
 import { POST as native } from "@/app/api/route/route";
-import { GET as readSession, POST as login } from "@/app/api/dashboard/session/route";
 import { GET as listKeys, POST as createKey, DELETE as revokeKey } from "@/app/api/keys/route";
-import { PUT as savePolicy, GET as getPolicies } from "@/app/api/rules/route";
+import { PUT as savePolicy, GET as getPolicies, DELETE as deletePolicy } from "@/app/api/rules/route";
 import { POST as simulate } from "@/app/api/rules/simulate/route";
-import { GET as models } from "@/app/api/models/route";
+import { GET as models, PUT as saveProviderKey } from "@/app/api/models/route";
 import { GET as stats } from "@/app/api/stats/route";
 import { GET as history } from "@/app/api/history/route";
 import { GET as nightshift, POST as nightshiftAction } from "@/app/api/nightshift/route";
 import { GET as cron } from "@/app/api/nightshift/cron/route";
 import { POST as feedback } from "@/app/api/feedback/route";
-import { createSession, isSessionValid } from "@/lib/middleware/auth";
 import { providerRegistry } from "@/lib/providers/registry";
 import { setStore, type Store } from "@/lib/store";
 import { failure, FakeProvider, setup } from "../helpers/fakes";
@@ -33,7 +31,6 @@ const frames = async (response: Response) =>
 let store: Store;
 let groq: FakeProvider;
 beforeEach(async () => {
-  vi.stubEnv("MODELROUTE_DASHBOARD_API_KEY", "");
   groq = new FakeProvider("groq", { [BIG]: "one two", "qwen/qwen3.8-27b": "one two", "openai/gpt-oss-20b": "one two" });
   store = await setup([groq]);
 });
@@ -151,11 +148,9 @@ describe("access", () => {
     expect((await native(post({ prompt: "x" }, { origin: "http://localhost:3000" }))).status).toBe(200);
   });
 
-  it("never asks for a password on your own computer", async () => {
-    vi.stubEnv("MODELROUTE_DASHBOARD_API_KEY", "for hosting");
+  it("gives full control only to the computer it runs on", async () => {
     const own = { "x-forwarded-for": "::ffff:127.0.0.1", "x-forwarded-host": "localhost:3000" };
     expect((await listKeys(get("", own))).status).toBe(200);
-    expect(await (await readSession(get("", own))).json()).toEqual({ authenticated: true, local: true, problem: null });
     // The same server reached through a tunnel, a proxy or the network.
     const elsewhere: Record<string, string>[] = [
       { host: "me.tunnel.example" },
@@ -165,62 +160,92 @@ describe("access", () => {
       { forwarded: "for=203.0.113.9" },
     ];
     for (const headers of elsewhere) {
-      expect((await listKeys(get("", headers))).status).toBe(401);
+      expect((await listKeys(get("", headers))).status).toBe(403);
+      expect((await models(get("", headers))).status).toBe(403);
+      expect((await native(post({ prompt: "x" }, headers))).status).toBe(403);
     }
   });
 
-  it("keeps a device in use signed in", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("MODELROUTE_DASHBOARD_API_KEY", "pw");
-    const cookieFrom = (daysAgo: number) => ({ cookie: `modelroute_session=${createSession(Date.now() - daysAgo * 86_400_000)}` });
-    expect((await readSession(get("", cookieFrom(0)))).headers.get("set-cookie")).toBeNull();
-    expect((await readSession(get("", cookieFrom(5)))).headers.get("set-cookie")).toMatch(/modelroute_session=\d+/);
-    expect((await readSession(get("", cookieFrom(91)))).headers.get("set-cookie")).toBeNull();
-  });
+  it("creates a key, uses it, limits it, and revokes it", async () => {
+    const created = await (await createKey(post({ name: "app", rateLimitRpm: 2 }))).json();
+    const listed = await (await listKeys(get())).json();
+    expect(JSON.stringify(listed)).not.toContain(created.rawKey);
+    expect(listed.keys[0].keyHash).toBeUndefined();
 
-  it("a production server without a password stays locked", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    expect((await listKeys(get())).status).toBe(503);
-    expect((await (await readSession(get())).json()).problem).toMatch(/MODELROUTE_DASHBOARD_API_KEY/);
-  });
-
-  it("signs in, creates a key, uses it, and revokes it", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("MODELROUTE_DASHBOARD_API_KEY", "correct horse");
-    expect((await listKeys(get())).status).toBe(401);
-    expect((await login(post({ key: "wrong" }))).status).toBe(401);
-    const signedIn = await login(post({ key: "correct horse" }));
-    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0];
-    expect(cookie).not.toContain("correct");
-
-    const created = await (await createKey(post({ name: "app", rateLimitRpm: 2 }, { cookie }))).json();
     const bearer = { authorization: `Bearer ${created.rawKey}` };
-    expect((await native(post({ prompt: "x" }))).status).toBe(401);
-    expect((await native(post({ prompt: "x" }, bearer))).status).toBe(200);
+    expect((await chat(post({ messages }))).status).toBe(401);
+    expect((await chat(post({ messages }, bearer))).status).toBe(200);
     // Keys call models; they cannot manage the account.
-    expect((await listKeys(get("", bearer))).status).toBe(401);
+    expect((await listKeys(get("", bearer))).status).toBe(403);
     expect((await native(post({ prompt: "x" }, bearer))).status).toBe(200);
     const limited = await native(post({ prompt: "x" }, bearer));
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBeTruthy();
 
-    const listed = await (await listKeys(get("", { cookie }))).json();
-    expect(JSON.stringify(listed)).not.toContain(created.rawKey);
-    expect(listed.keys[0].keyHash).toBeUndefined();
-    await revokeKey(get(`?id=${created.key.id}`, { cookie }));
+    vi.stubEnv("NODE_ENV", "test");
+    await revokeKey(get(`?id=${created.key.id}`));
+    vi.stubEnv("NODE_ENV", "production");
     expect((await native(post({ prompt: "x" }, bearer))).status).toBe(401);
   });
+});
 
-  it("rejects forged and expired sessions and slows guessing", async () => {
-    vi.stubEnv("MODELROUTE_DASHBOARD_API_KEY", "pw");
-    const token = createSession();
-    expect(isSessionValid(token)).toBe(true);
-    expect(isSessionValid(token.replace(/^\d/, "9"))).toBe(false);
-    expect(isSessionValid(token, Date.now() + 91 * 86_400_000)).toBe(false);
-    expect(isSessionValid("pw")).toBe(false);
-    const statuses = [];
-    for (let i = 0; i < 9; i++) statuses.push((await login(post({ key: "guess" }))).status);
-    expect(statuses.at(-1)).toBe(429);
+describe("visitors to a hosted server", () => {
+  const visitor = { host: "app.example", "x-forwarded-for": "203.0.113.9" };
+  beforeEach(() => vi.stubEnv("NODE_ENV", "production"));
+
+  it("can look around without signing in", async () => {
+    for (const read of [models, stats, nightshift, getPolicies]) {
+      expect((await read(get("", visitor))).status).toBe(200);
+    }
+    expect((await simulate(post({ prompt: "hello" }, visitor))).status).toBe(200);
+  });
+
+  it("cannot change anything or read private data, even by claiming to be local", async () => {
+    const id = "x";
+    for (const headers of [visitor, { host: "localhost:3000" }, { host: "localhost:3000", "x-forwarded-for": "127.0.0.1" }]) {
+      const refused = await Promise.all([
+        listKeys(get("", headers)),
+        createKey(post({ name: "x" }, headers)),
+        revokeKey(get("?id=x", headers)),
+        history(get("", headers)),
+        savePolicy(post({}, headers)),
+        deletePolicy(get("?taskType=general&priority=fast", headers)),
+        nightshiftAction(post({ action: "enable" }, headers)),
+        feedback(post({ id, good: true }, headers)),
+        saveProviderKey(post({ provider: "groq", values: { GROQ_API_KEY: "x" } }, headers)),
+      ]);
+      expect(refused.map((response) => response.status)).toEqual(refused.map(() => 403));
+    }
+  });
+
+  it("can try the playground, but teach the router nothing and leave no prompt behind", async () => {
+    vi.stubEnv("LOG_FULL_PROMPTS", "true");
+    await store.setSetting("learn", "on");
+    const body = { prompt: "a private question", verify: { tests: "assert(false)" } };
+    expect((await native(post(body, visitor))).status).toBe(200);
+    expect(await store.listEvidence()).toEqual([]);
+    expect(await store.countSamples()).toBe(0);
+    expect((await store.listRequests())[0]).toMatchObject({ promptText: null, responseText: null });
+    // Other websites, and the OpenAI endpoint, still need a key.
+    expect((await native(post(body, { ...visitor, origin: "https://evil.example" }))).status).toBe(403);
+    expect((await chat(post({ messages }, visitor))).status).toBe(401);
+  });
+
+  it("get a limited share of the free quota each", async () => {
+    const ask = async (address: string) =>
+      (await native(post({ prompt: "x" }, { ...visitor, "x-forwarded-for": address }))).status;
+    const first = [];
+    for (let i = 0; i < 11; i++) first.push(await ask("203.0.113.1"));
+    expect(first.filter((status) => status === 200)).toHaveLength(10);
+    expect(first.at(-1)).toBe(429);
+    expect(await ask("203.0.113.2")).toBe(200);
+
+    const day = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+    await store.addUsage([{ bucket: "visitor:203.0.113.3|day", windowStart: day, requests: 50 }]);
+    const used = await native(post({ prompt: "x" }, { ...visitor, "x-forwarded-for": "203.0.113.3" }));
+    expect(used.status).toBe(429);
+    expect((await used.json()).error).toMatch(/today's limit/);
   });
 });
 

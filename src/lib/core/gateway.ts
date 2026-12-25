@@ -50,6 +50,8 @@ export interface GatewayInput extends CompletionParams {
   /** "provider/model" to use exactly that model. */
   pinned?: string;
   keyId?: string | null;
+  /** From a visitor: answer it, but learn nothing from it and save no prompt. */
+  untrusted?: boolean;
   signal?: AbortSignal;
 }
 
@@ -474,7 +476,7 @@ async function check(
     finishReason: answer.finishReason,
     callerLimitedTokens: Boolean(current.input.maxTokens),
   });
-  if (verification.status !== "unchecked") {
+  if (verification.status !== "unchecked" && !current.input.untrusted) {
     await current.store
       .addEvidence({
         taskType: current.decision.taskType,
@@ -873,7 +875,7 @@ export async function sha256(text: string): Promise<string> {
 async function finish(current: Plan, result: GatewayResult): Promise<GatewayResult> {
   const { input, store, decision, prompt } = current;
   const promptHash = await sha256(prompt);
-  const keepText = process.env.LOG_FULL_PROMPTS === "true";
+  const keepText = process.env.LOG_FULL_PROMPTS === "true" && !input.untrusted;
   await Promise.all([
     store
       .logRequest({
@@ -952,7 +954,7 @@ export function isSafeSample(messages: GatewayInput["messages"]): boolean {
 
 async function keepSample(current: Plan, promptHash: string) {
   const { input, store, decision, spec } = current;
-  if (input.tools?.length || !isSafeSample(input.messages)) return;
+  if (input.untrusted || input.tools?.length || !isSafeSample(input.messages)) return;
   if ((await store.getSetting(LEARN_SETTING)) !== "on") return;
   const sample: Sample = {
     id: promptHash.slice(0, 32),

@@ -1,5 +1,5 @@
-import { errorResponse, HttpError, ownerRoute, readBody } from "@/lib/api/http";
-import { canSaveKeys, providerCredentials, saveKeys } from "@/lib/config/runtime";
+import { HttpError, ownerRoute, readBody, viewerRoute } from "@/lib/api/http";
+import { providerCredentials, saveKeys } from "@/lib/config/runtime";
 import { circuitBreaker } from "@/lib/core/circuit-breaker";
 import { loadRoutingState } from "@/lib/core/gateway";
 import { quotaStatus } from "@/lib/core/quota";
@@ -7,7 +7,7 @@ import { PROVIDER_NAMES, ProviderError } from "@/lib/core/types";
 import { CATALOG_CHECKED_ON, PROVIDERS } from "@/lib/providers/catalog";
 import { providerRegistry } from "@/lib/providers/registry";
 import { SaveKeysSchema } from "@/lib/schemas";
-import { getStore, storageInfo } from "@/lib/store";
+import { getStore } from "@/lib/store";
 
 async function overview() {
   const store = await getStore();
@@ -18,8 +18,6 @@ async function overview() {
   const now = Date.now();
   return {
     checkedOn: CATALOG_CHECKED_ON,
-    canSaveKeys: canSaveKeys(),
-    storage: storageInfo(),
     retired,
     providers: PROVIDER_NAMES.map((name) => {
       const info = PROVIDERS[name];
@@ -71,15 +69,10 @@ async function overview() {
 
 export type ModelsOverview = Awaited<ReturnType<typeof overview>>;
 
-export const GET = ownerRoute(async () => Response.json(await overview()));
+export const GET = viewerRoute(async () => Response.json(await overview()));
 
 /** Save or remove a provider key, checking it before it is stored. */
 export const PUT = ownerRoute(async (request) => {
-  if (!canSaveKeys()) {
-    return errorResponse(
-      new HttpError(409, "read_only", "On this host, set provider keys as environment variables."),
-    );
-  }
   const { provider, values } = await readBody(request, SaveKeysSchema);
   const names = PROVIDERS[provider].env;
   if (!names.length) {

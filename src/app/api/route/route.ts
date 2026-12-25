@@ -21,13 +21,14 @@ import {
   type GatewayStream,
 } from "@/lib/core/gateway";
 import type { Message } from "@/lib/core/types";
+import { addressOf } from "@/lib/middleware/auth";
 import { RouteRequestSchema } from "@/lib/schemas";
 
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
-    const { auth, headers } = await requireCaller(request);
+    const { auth, headers } = await requireCaller(request, { visitors: true });
     const body = await readBody(request, RouteRequestSchema);
     const input: GatewayInput = {
       messages: (body.messages as Message[] | undefined) ?? [
@@ -39,6 +40,7 @@ export async function POST(request: Request) {
       maxTokens: body.maxTokens,
       temperature: body.temperature,
       keyId: auth.keyId,
+      untrusted: auth.method === "visitor",
       signal: request.signal,
     };
     checkPromptLength(input);
@@ -53,7 +55,7 @@ export async function POST(request: Request) {
 
     const { value, replayed } = await once(
       body.idempotencyKey,
-      auth.keyId ?? "owner",
+      auth.keyId ?? (auth.method === "visitor" ? `visitor:${addressOf(request)}` : "owner"),
       body,
       async () => {
         const result = await complete(input);
