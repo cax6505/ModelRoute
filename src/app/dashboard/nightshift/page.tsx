@@ -17,6 +17,7 @@ import {
   td,
   th,
 } from "@/components/design-system";
+import { useWorkspace } from "@/components/workspace";
 import { api, errorText, useApi } from "@/lib/client";
 import { TASK_TYPES } from "@/lib/core/types";
 import { clock, count, percent, plural, relative, taskLabel } from "@/lib/format";
@@ -25,6 +26,7 @@ import { cn } from "@/lib/utils";
 type Action = "enable" | "disable" | "run" | "forget-prompts" | "reset-evidence";
 
 export default function NightShiftPage() {
+  const { owner } = useWorkspace();
   const { data, error, reload, setData } = useApi<NightShiftStatus>("/api/nightshift");
   const [busy, setBusy] = useState<Action | null>(null);
   const [message, setMessage] = useState<{ tone: "neutral" | "bad"; text: string } | null>(null);
@@ -57,45 +59,51 @@ export default function NightShiftPage() {
             <Card>
               <div className="flex flex-wrap items-center gap-x-8 gap-y-5">
                 <div className="flex min-w-0 flex-1 basis-80 items-start gap-4">
-                  <Switch
-                    label="Night Shift"
-                    checked={data.enabled}
-                    disabled={busy !== null}
-                    onChange={(on) => void act(on ? "enable" : "disable")}
-                  />
+                  {owner && (
+                    <Switch
+                      label="Night Shift"
+                      checked={data.enabled}
+                      disabled={busy !== null}
+                      onChange={(on) => void act(on ? "enable" : "disable")}
+                    />
+                  )}
                   <div>
                     <p className="text-base font-medium">
                       {data.enabled ? "Night Shift is on" : "Night Shift is off"}
                     </p>
                     <p className="mt-1 max-w-xl text-ink-muted">
-                      {data.enabled
-                        ? `${plural(data.samples, "prompt")} saved to learn from. Next run ${relative(data.nextRunAt)}, before free limits reset.`
-                        : "Turning it on saves a sample of your prompts in your own database and sends them to the other free models you have connected. Prompts containing API keys or passwords are left out, but personal details are not detected, so leave this off for private work."}
+                      {!owner
+                        ? "Only the owner can switch it on or start a run. Prompts from visitors are never saved."
+                        : data.enabled
+                          ? `${plural(data.samples, "prompt")} saved to learn from. Next run ${relative(data.nextRunAt)}, before free limits reset.`
+                          : "Turning it on saves a sample of your prompts in your own database and sends them to the other free models you have connected. Prompts containing API keys or passwords are left out, but personal details are not detected, so leave this off for private work."}
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {data.samples > 0 && (
-                    <ConfirmButton
-                      variant="ghost"
-                      disabled={busy !== null}
-                      title="Forget saved prompts?"
-                      body={`This deletes ${plural(data.samples, "saved prompt")}. What has already been learned from them stays.`}
-                      confirm="Forget prompts"
-                      onConfirm={() => act("forget-prompts")}
+                {owner && (
+                  <div className="flex flex-wrap gap-2">
+                    {data.samples > 0 && (
+                      <ConfirmButton
+                        variant="ghost"
+                        disabled={busy !== null}
+                        title="Forget saved prompts?"
+                        body={`This deletes ${plural(data.samples, "saved prompt")}. What has already been learned from them stays.`}
+                        confirm="Forget prompts"
+                        onConfirm={() => act("forget-prompts")}
+                      >
+                        Forget prompts
+                      </ConfirmButton>
+                    )}
+                    <Button
+                      variant="secondary"
+                      disabled={!data.enabled || !data.samples || busy !== null}
+                      busy={busy === "run"}
+                      onClick={() => void act("run")}
                     >
-                      Forget prompts
-                    </ConfirmButton>
-                  )}
-                  <Button
-                    variant="secondary"
-                    disabled={!data.enabled || !data.samples || busy !== null}
-                    busy={busy === "run"}
-                    onClick={() => void act("run")}
-                  >
-                    {busy === "run" ? "Testing models" : "Run now"}
-                  </Button>
-                </div>
+                      {busy === "run" ? "Testing models" : "Run now"}
+                    </Button>
+                  </div>
+                )}
               </div>
             </Card>
             <div aria-live="polite" className="empty:hidden">
@@ -104,13 +112,7 @@ export default function NightShiftPage() {
               )}
               {message && <Notice tone={message.tone}>{message.text}</Notice>}
             </div>
-            {data.enabled && data.needsCron && (
-              <Notice title="Scheduled runs need one more setting">
-                This host runs Night Shift from a scheduled call. Set{" "}
-                <code className="font-mono">CRON_SECRET</code> to a long random value and redeploy.
-              </Notice>
-            )}
-            <Evidence data={data} busy={busy !== null} onReset={() => act("reset-evidence")} />
+            <Evidence data={data} busy={busy !== null} onReset={owner ? () => act("reset-evidence") : undefined} />
             <Runs runs={data.runs} />
           </>
         )}
@@ -126,7 +128,8 @@ function Evidence({
 }: {
   data: NightShiftStatus;
   busy: boolean;
-  onReset: () => Promise<void>;
+  /** Left out for visitors. */
+  onReset?: () => Promise<void>;
 }) {
   const tested = data.matrix.filter((row) => TASK_TYPES.some((task) => row.results[task].trials > 0));
   const untested = data.matrix.length - tested.length;
@@ -136,7 +139,7 @@ function Evidence({
       title="What has been learned"
       description="Answers that passed, out of answers judged, for each model and kind of task. Checks, your ratings and Night Shift all count."
       action={
-        tested.length > 0 && (
+        onReset && tested.length > 0 && (
           <ConfirmButton
             variant="ghost"
             size="sm"

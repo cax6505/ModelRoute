@@ -462,7 +462,7 @@ export function Page({
   children,
 }: {
   title: string;
-  description: string;
+  description?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
@@ -471,7 +471,7 @@ export function Page({
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] leading-9 font-semibold">{title}</h1>
-          <p className="mt-1 max-w-2xl text-ink-muted">{description}</p>
+          {description && <p className="mt-1 max-w-2xl text-ink-muted">{description}</p>}
         </div>
         {action}
       </header>

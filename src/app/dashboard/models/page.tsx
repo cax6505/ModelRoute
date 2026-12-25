@@ -26,7 +26,7 @@ type Provider = ModelsOverview["providers"][number];
 type Model = Provider["models"][number];
 
 export default function ModelsPage() {
-  const { overview, error, reload } = useWorkspace();
+  const { owner, overview, error, reload } = useWorkspace();
   const on = overview?.providers.filter((provider) => provider.configured) ?? [];
   const off = overview?.providers.filter((provider) => !provider.configured) ?? [];
   const ready = on.flatMap((provider) => provider.models).filter((model) => !model.quota.blocked);
@@ -61,19 +61,21 @@ export default function ModelsPage() {
               </Notice>
             )}
             {on.map((provider) => (
-              <ProviderCard key={provider.name} provider={provider} canSave={overview.canSaveKeys} />
+              <ProviderCard key={provider.name} provider={provider} />
             ))}
             {off.length > 0 && (
               <section className="space-y-4 pt-4">
                 <div>
-                  <h2 className="text-xl font-semibold">Add more free models</h2>
+                  <h2 className="text-xl font-semibold">{owner ? "Add more free models" : "Other free providers"}</h2>
                   <p className="mt-1 text-ink-muted">
-                    Each key adds its own free allowance, so requests keep working when another runs out.
+                    {owner
+                      ? "Each key adds its own free allowance, so requests keep working when another runs out."
+                      : "These are supported too, but have no key on this site."}
                   </p>
                 </div>
                 <div className="grid items-start gap-4 lg:grid-cols-2">
                   {off.map((provider) => (
-                    <SetupCard key={provider.name} provider={provider} canSave={overview.canSaveKeys} />
+                    <SetupCard key={provider.name} provider={provider} />
                   ))}
                 </div>
               </section>
@@ -100,8 +102,8 @@ const STATUS: Record<Provider["status"], { tone: Tone; text: string }> = {
   off: { tone: "neutral", text: "No key" },
 };
 
-function ProviderCard({ provider, canSave }: { provider: Provider; canSave: boolean }) {
-  const { setOverview } = useWorkspace();
+function ProviderCard({ provider }: { provider: Provider }) {
+  const { owner, setOverview } = useWorkspace();
   const [error, setError] = useState<string | null>(null);
   const [replacing, setReplacing] = useState(false);
   const status = STATUS[provider.status];
@@ -136,7 +138,7 @@ function ProviderCard({ provider, canSave }: { provider: Provider; canSave: bool
         </>
       }
       action={
-        provider.source === "saved" && canSave ? (
+        owner && provider.source === "saved" ? (
           <div className="flex gap-1">
             <Button variant="ghost" size="sm" onClick={() => setReplacing(!replacing)}>
               {replacing ? "Cancel" : "Replace key"}
@@ -152,8 +154,8 @@ function ProviderCard({ provider, canSave }: { provider: Provider; canSave: bool
               Remove key
             </ConfirmButton>
           </div>
-        ) : provider.source === "environment" ? (
-          <Chip>Key set on the server</Chip>
+        ) : owner && provider.source === "environment" ? (
+          <Chip>Key set in .env.local</Chip>
         ) : undefined
       }
     >
@@ -223,7 +225,8 @@ function ModelRow({ model }: { model: Model }) {
   );
 }
 
-function SetupCard({ provider, canSave }: { provider: Provider; canSave: boolean }) {
+function SetupCard({ provider }: { provider: Provider }) {
+  const { owner } = useWorkspace();
   return (
     <Card
       title={
@@ -234,15 +237,7 @@ function SetupCard({ provider, canSave }: { provider: Provider; canSave: boolean
       }
       description={`${provider.note} ${provider.dataNote}`}
     >
-      {canSave ? (
-        <KeyForm provider={provider} />
-      ) : (
-        <p className="text-[13px] text-ink-muted">
-          Set <code className="font-mono text-ink">{provider.env.join(" and ")}</code> on this server, then
-          restart it.{" "}
-          <KeyLink provider={provider} />
-        </p>
-      )}
+      {owner ? <KeyForm provider={provider} /> : <KeyLink provider={provider} />}
     </Card>
   );
 }

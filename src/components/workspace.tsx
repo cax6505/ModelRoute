@@ -5,6 +5,8 @@ import type { ModelsOverview } from "@/app/api/models/route";
 
 /** Providers, models and quota, shared by the shell and every page. */
 export interface Workspace {
+  /** False for visitors to a hosted server, who can look but not change. */
+  owner: boolean;
   overview: ModelsOverview | null;
   error: string | null;
   reload: () => Promise<void>;

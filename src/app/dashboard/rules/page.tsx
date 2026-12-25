@@ -118,7 +118,7 @@ function Editor({
   saved: Policy | undefined;
   onChanged: () => Promise<void>;
 }) {
-  const { overview } = useWorkspace();
+  const { owner, overview } = useWorkspace();
   const original = [...(saved?.candidates ?? [])]
     .sort((a, b) => b.weight - a.weight)
     .map(({ provider, model }) => ({ provider, model }));
@@ -168,7 +168,7 @@ function Editor({
   };
 
   return (
-    <div className="space-y-4">
+    <fieldset disabled={!owner} className="min-w-0 space-y-4">
       {order.length ? (
         <ol className="divide-y divide-line rounded-md border border-line">
           {order.map((choice, index) => (
@@ -199,10 +199,12 @@ function Editor({
         </ol>
       ) : (
         <p className="rounded-md bg-sunken px-4 py-3 text-ink-muted">
-          Ranked by evidence. Add a model below to set your own order instead.
+          {owner
+            ? "Ranked by evidence. Add a model below to set your own order instead."
+            : "Ranked by evidence. Only the owner can set a fixed order."}
         </p>
       )}
-      {order.length < 20 && (
+      {owner && order.length < 20 && (
         <select
           aria-label="Add a model"
           value=""
@@ -226,22 +228,24 @@ function Editor({
         <p className="text-xs text-ink-faint">Only these models are used, from the top. The next one is tried if one fails.</p>
       )}
       {error && <Notice tone="bad">{error}</Notice>}
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={!changed || !order.length || busy !== null} busy={busy === "save"} onClick={() => void act("save")}>
-          Save order
-        </Button>
-        {saved && (
-          <Button variant="secondary" disabled={busy !== null} busy={busy === "clear"} onClick={() => void act("clear")}>
-            Go back to evidence
+      {owner && (
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!changed || !order.length || busy !== null} busy={busy === "save"} onClick={() => void act("save")}>
+            Save order
           </Button>
-        )}
-        {changed && (
-          <Button variant="ghost" disabled={busy !== null} onClick={() => setOrder(original)}>
-            Discard changes
-          </Button>
-        )}
-      </div>
-    </div>
+          {saved && (
+            <Button variant="secondary" disabled={busy !== null} busy={busy === "clear"} onClick={() => void act("clear")}>
+              Go back to evidence
+            </Button>
+          )}
+          {changed && (
+            <Button variant="ghost" disabled={busy !== null} onClick={() => setOrder(original)}>
+              Discard changes
+            </Button>
+          )}
+        </div>
+      )}
+    </fieldset>
   );
 }
 

@@ -76,7 +76,7 @@ function isNewPrompt(before: string, after: string) {
 }
 
 export default function PlaygroundPage() {
-  const { overview, reload } = useWorkspace();
+  const { owner, overview, reload } = useWorkspace();
   const [prompt, setPrompt] = useState("");
   const [priority, setPriority] = useState<PriorityMode>("quality");
   const [task, setTask] = useState("");
@@ -163,9 +163,11 @@ export default function PlaygroundPage() {
   return (
     <Page
       title="Playground"
-      description="Ask anything. ModelRoute picks a free model, checks the answer, and shows you why."
+      description={`Ask anything. ModelRoute picks a free model, checks the answer, and shows you why.${
+        owner ? "" : " This is a public site, so leave private information out."
+      }`}
     >
-      {readyModels !== null && readyModels < 2 && (
+      {owner && readyModels !== null && readyModels < 2 && (
         <div className="mb-5">
           <Notice
             title={readyModels ? "Only one model is connected" : "No models are connected"}
@@ -391,6 +393,7 @@ function Answer({ run }: { run: Run }) {
 }
 
 function Feedback({ id }: { id: string }) {
+  const { owner } = useWorkspace();
   const [choice, setChoice] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const rate = async (good: boolean) => {
@@ -403,6 +406,7 @@ function Feedback({ id }: { id: string }) {
       setError(errorText(failure));
     }
   };
+  if (!owner) return null;
   return (
     <div className="flex items-center justify-between border-t border-dashed border-line-strong pt-3">
       <span role="status" className="text-ink-muted">

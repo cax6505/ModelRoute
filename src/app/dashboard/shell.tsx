@@ -3,10 +3,7 @@
 import {
   Boxes,
   ChartNoAxesColumn,
-  Eye,
-  EyeOff,
   KeyRound,
-  LogOut,
   Menu,
   MoonStar,
   ReceiptText,
@@ -15,165 +12,41 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ModelsOverview } from "@/app/api/models/route";
 import {
-  Button,
-  Field,
   IconButton,
+  EmptyState,
   Kbd,
-  Notice,
+  Page,
   ProviderDot,
   Sheet,
   Wordmark,
 } from "@/components/design-system";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceContext } from "@/components/workspace";
-import { api, errorText, SIGNED_OUT, useApi, useBrowserValue } from "@/lib/client";
+import { useApi, useBrowserValue } from "@/lib/client";
 import { plural } from "@/lib/format";
-import type { SessionState } from "@/lib/middleware/auth";
 import { cn } from "@/lib/utils";
 
 const NAV = [
   { href: "/dashboard", label: "Playground", icon: SquareTerminal },
   { href: "/dashboard/models", label: "Models", icon: Boxes },
   { href: "/dashboard/nightshift", label: "Night Shift", icon: MoonStar },
-  { href: "/dashboard/history", label: "Requests", icon: ReceiptText },
+  { href: "/dashboard/history", label: "Requests", icon: ReceiptText, ownerOnly: true },
   { href: "/dashboard/stats", label: "Analytics", icon: ChartNoAxesColumn },
   { href: "/dashboard/rules", label: "Routing policy", icon: Route },
-  { href: "/dashboard/keys", label: "API keys", icon: KeyRound },
+  { href: "/dashboard/keys", label: "API keys", icon: KeyRound, ownerOnly: true },
 ] as const;
 
-export function Shell({ initial, children }: { initial: SessionState; children: ReactNode }) {
-  const [session, setSession] = useState(initial);
-  const refresh = useCallback(async () => {
-    const latest = await api<SessionState>("/api/dashboard/session").catch(() => null);
-    if (latest) setSession(latest);
-  }, []);
+const VISITOR_NAV = NAV.filter((item) => !("ownerOnly" in item));
 
-  useEffect(() => {
-    window.addEventListener(SIGNED_OUT, refresh);
-    return () => window.removeEventListener(SIGNED_OUT, refresh);
-  }, [refresh]);
-
-  useEffect(() => {
-    // Asking renews the sign-in, so a device in regular use stays signed in.
-    void api("/api/dashboard/session").catch(() => null);
-  }, []);
-
-  if (session.authenticated) {
-    return (
-      <Workspace local={session.local} onSignOut={refresh}>
-        {children}
-      </Workspace>
-    );
-  }
-  return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-16 items-center justify-between px-6">
-        <Link href="/">
-          <Wordmark />
-        </Link>
-        <ThemeToggle />
-      </header>
-      <main className="flex flex-1 items-center justify-center px-6 pt-6 pb-28">
-        {session.problem ? (
-          <div className="w-full max-w-md">
-            <Notice title="The dashboard is not set up yet">{session.problem}</Notice>
-          </div>
-        ) : (
-          <SignIn onSignedIn={() => setSession({ authenticated: true, local: false, problem: null })} />
-        )}
-      </main>
-    </div>
-  );
-}
-
-function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
-  const [password, setPassword] = useState("");
-  const [shown, setShown] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api("/api/dashboard/session", { body: { key: password } });
-      onSignedIn();
-    } catch (failure) {
-      setError(errorText(failure));
-      setBusy(false);
-    }
-  };
-  return (
-    <form onSubmit={submit} className="rise w-full max-w-sm">
-      <h1 className="text-[28px] leading-tight font-semibold">Open your dashboard</h1>
-      <p className="mt-2 mb-7 text-ink-muted">Enter the password once. This device stays signed in.</p>
-      {/* Lets password managers save and fill the password. */}
-      <input type="text" name="username" autoComplete="username" value="ModelRoute" readOnly hidden />
-      <Field label="Password" error={error}>
-        {(props) => (
-          <div className="relative">
-            <input
-              {...props}
-              type={shown ? "text" : "password"}
-              name="password"
-              className="field h-12 pr-12 text-base"
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-                setError(null);
-              }}
-              autoComplete="current-password"
-              autoCapitalize="none"
-              spellCheck={false}
-              autoFocus
-              required
-            />
-            <button
-              type="button"
-              aria-label={shown ? "Hide password" : "Show password"}
-              onClick={() => setShown(!shown)}
-              className="absolute inset-y-1 right-1 grid w-10 place-items-center rounded-sm text-ink-faint hover:bg-sunken hover:text-ink"
-            >
-              {shown ? (
-                <EyeOff aria-hidden="true" className="size-4" />
-              ) : (
-                <Eye aria-hidden="true" className="size-4" />
-              )}
-            </button>
-          </div>
-        )}
-      </Field>
-      <Button type="submit" size="lg" busy={busy} className="mt-4 w-full">
-        Continue
-      </Button>
-      <details className="mt-6 text-[13px] text-ink-muted">
-        <summary className="w-fit rounded-sm hover:text-ink">Forgot the password?</summary>
-        <p className="mt-2 leading-relaxed">
-          It is the value of{" "}
-          <code className="font-mono text-xs break-all">MODELROUTE_DASHBOARD_API_KEY</code> in your
-          host&apos;s settings. You can read or change it there.
-        </p>
-      </details>
-    </form>
-  );
-}
-
-function Workspace({
-  local,
-  onSignOut,
-  children,
-}: {
-  local: boolean;
-  onSignOut: () => Promise<void>;
-  children: ReactNode;
-}) {
+export function Shell({ owner, children }: { owner: boolean; children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const nav = owner ? NAV : VISITOR_NAV;
+  const refused = !owner && NAV.find((item) => "ownerOnly" in item && pathname.startsWith(item.href));
   const isMac = useBrowserValue(() => /mac/i.test(navigator.platform), false);
   const { data: overview, error, reload, setData } = useApi<ModelsOverview>("/api/models");
 
@@ -183,18 +56,13 @@ function Workspace({
         "input, textarea, select, [contenteditable]",
       );
       const index = event.code.startsWith("Digit") ? Number(event.code.slice(5)) - 1 : -1;
-      if (typing || !event.altKey || event.metaKey || event.ctrlKey || !NAV[index]) return;
+      if (typing || !event.altKey || event.metaKey || event.ctrlKey || !nav[index]) return;
       event.preventDefault();
-      router.push(NAV[index].href);
+      router.push(nav[index].href);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [router]);
-
-  const signOut = async () => {
-    await api("/api/dashboard/session", { method: "DELETE" }).catch(() => null);
-    await onSignOut();
-  };
+  }, [router, nav]);
 
   const sidebar = (
     <>
@@ -205,7 +73,7 @@ function Workspace({
       </div>
       <nav aria-label="Dashboard" className="flex-1 px-3">
         <ul className="space-y-0.5">
-          {NAV.map((item, index) => {
+          {nav.map((item, index) => {
             const active =
               item.href === "/dashboard" ? pathname === item.href : pathname.startsWith(item.href);
             return (
@@ -238,23 +106,16 @@ function Workspace({
           })}
         </ul>
       </nav>
-      <ProviderPanel overview={overview} onNavigate={() => setMenuOpen(false)} />
+      <ProviderPanel owner={owner} overview={overview} onNavigate={() => setMenuOpen(false)} />
       <div className="flex items-center justify-between border-t border-line px-4 py-3">
-        <span className="px-2 text-xs text-ink-faint">{local ? "Running locally" : "Signed in"}</span>
-        <span className="flex">
-          <ThemeToggle />
-          {!local && (
-            <IconButton label="Sign out" onClick={signOut}>
-              <LogOut aria-hidden="true" className="size-4" />
-            </IconButton>
-          )}
-        </span>
+        <span className="px-2 text-xs text-ink-faint">{owner ? "Running locally" : "Public site"}</span>
+        <ThemeToggle />
       </div>
     </>
   );
 
   return (
-    <WorkspaceContext value={{ overview, error, reload, setOverview: setData }}>
+    <WorkspaceContext value={{ owner, overview, error, reload, setOverview: setData }}>
       <a
         href="#content"
         className="sr-only z-[60] rounded-sm bg-ink px-4 py-2 text-canvas focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
@@ -277,16 +138,15 @@ function Workspace({
           </IconButton>
         </div>
         <main id="content">
-          {overview?.storage.temporary && (
-            <div className="mx-auto max-w-[1360px] px-4 pt-6 sm:px-6 lg:px-8">
-              <Notice title="Your data here is temporary">
-                This host clears its disk between runs. Set{" "}
-                <code className="font-mono">DATABASE_URL</code> to a Postgres database to keep
-                requests, keys and evidence.
-              </Notice>
-            </div>
+          {refused ? (
+            <Page title={refused.label}>
+              <EmptyState title="This page is private">
+                It can only be opened on the owner&apos;s computer. Everything else here is yours to try.
+              </EmptyState>
+            </Page>
+          ) : (
+            children
           )}
-          {children}
         </main>
       </div>
     </WorkspaceContext>
@@ -301,9 +161,11 @@ const STATUS = {
 };
 
 function ProviderPanel({
+  owner,
   overview,
   onNavigate,
 }: {
+  owner: boolean;
   overview: ModelsOverview | null;
   onNavigate: () => void;
 }) {
@@ -332,7 +194,7 @@ function ProviderPanel({
           onClick={onNavigate}
           className="mt-3 inline-block text-[13px] text-signal-ink underline-offset-2 hover:underline"
         >
-          Add {plural(missing, "more free provider")}
+          {owner ? `Add ${plural(missing, "more free provider")}` : "See every free model"}
         </Link>
       )}
     </div>
