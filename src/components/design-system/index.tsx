@@ -1,313 +1,587 @@
 "use client";
 
-import React from "react";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { Dialog } from "@base-ui/react/dialog";
+import { Tooltip } from "@base-ui/react/tooltip";
+import { Check, Copy, LoaderCircle, TriangleAlert, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { buttonClass, type ButtonSize, type ButtonVariant } from "./button-class";
 
-export type ProviderName = "groq" | "gemini" | "openrouter" | string;
-const providerColors: Record<string, string> = {
-  groq: "var(--groq)",
-  gemini: "var(--gemini)",
-  openrouter: "var(--openrouter)",
-};
+export { buttonClass };
 
-export function ProviderDot({
-  provider,
-  pulse = false,
-}: {
-  provider: ProviderName;
-  pulse?: boolean;
-}) {
+// ─── Identity ────────────────────────────────────────────────
+
+/** Decorative: always place the provider or model name beside it. */
+export function ProviderDot({ provider, className }: { provider: string; className?: string }) {
   return (
     <span
-      aria-label={`${provider} provider`}
-      className={cn("size-2 rounded-full", pulse && "animate-status-pulse")}
-      style={{
-        backgroundColor:
-          providerColors[provider.toLowerCase()] ?? "var(--ink-faint)",
-      }}
+      aria-hidden="true"
+      className={cn("inline-block size-2 shrink-0 rounded-full", className)}
+      style={{ backgroundColor: `var(--${provider}, var(--ink-faint))` }}
     />
   );
 }
-export function DsProviderBadge({ provider }: { provider: ProviderName }) {
+
+export function Wordmark({ className }: { className?: string }) {
   return (
-    <span className="inline-flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-sunken)] px-2 py-1 text-xs font-medium text-[var(--ink)]">
-      <ProviderDot provider={provider} />
-      {provider}
-    </span>
-  );
-}
-export type ExecutionStatus = "success" | "fallback" | "error" | string;
-export function DsStatusBadge({ status }: { status: ExecutionStatus }) {
-  const normalized = status.toLowerCase();
-  const tone =
-    normalized === "success"
-      ? "bg-[var(--success-soft)] text-[var(--success)]"
-      : normalized === "fallback"
-        ? "bg-[var(--warning-soft)] text-[var(--warning)]"
-        : normalized === "error"
-          ? "bg-[var(--danger-soft)] text-[var(--danger)]"
-          : "bg-[var(--surface-sunken)] text-[var(--ink-muted)]";
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-md px-2 py-1 text-xs font-medium",
-        tone,
-      )}
-    >
-      {status}
-    </span>
-  );
-}
-export function DsIntentBadge({ intent }: { intent: string }) {
-  return (
-    <span className="inline-flex rounded-md bg-[var(--accent-soft)] px-2 py-1 font-mono text-xs text-[var(--accent-hover)]">
-      {intent}
+    <span className={cn("font-display text-xl font-semibold tracking-tight", className)}>
+      Model<span className="text-signal-ink">Route</span>
     </span>
   );
 }
 
-export interface DsButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "destructive" | "ghost";
-  size?: "sm" | "md" | "lg";
-  isLoading?: boolean;
-  icon?: React.ReactNode;
-}
-export function DsButton({
-  children,
-  variant = "primary",
-  size = "md",
-  isLoading = false,
+// ─── Actions ─────────────────────────────────────────────────
+
+export function Button({
+  variant,
+  size,
+  busy = false,
   icon,
   className,
   disabled,
+  children,
+  type = "button",
   ...props
-}: DsButtonProps) {
-  const variants = {
-    primary:
-      "bg-[var(--accent)] text-white shadow-[var(--shadow-rest)] hover:bg-[var(--accent-hover)] hover:shadow-[var(--shadow-raised)]",
-    secondary:
-      "border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-sunken)]",
-    destructive:
-      "bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white",
-    ghost:
-      "text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)] hover:text-[var(--ink)]",
-  };
-  const sizes = {
-    sm: "h-8 px-3 text-xs",
-    md: "h-10 px-4 text-sm",
-    lg: "h-12 px-5 text-sm",
-  };
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  busy?: boolean;
+  icon?: ReactNode;
+}) {
   return (
     <button
-      className={cn(
-        "inline-flex items-center justify-center gap-2 rounded-[var(--radius-2)] font-medium transition-[background-color,box-shadow,color,transform] duration-[var(--duration-base)] active:translate-y-px disabled:pointer-events-none disabled:opacity-45",
-        variants[variant],
-        sizes[size],
-        className,
-      )}
-      disabled={disabled || isLoading}
+      type={type}
+      className={cn(buttonClass(variant, size), className)}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
       {...props}
     >
-      {isLoading ? <LoaderCircle className="size-4 animate-spin" /> : icon}
-      <span>{children}</span>
+      {busy ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : icon}
+      {children}
     </button>
   );
 }
 
-export interface DsCardProps {
-  children: React.ReactNode;
-  title?: React.ReactNode;
-  subtitle?: React.ReactNode;
-  headerAction?: React.ReactNode;
-  className?: string;
-  isHero?: boolean;
-}
-export function DsCard({
-  children,
-  title,
-  subtitle,
-  headerAction,
-  className,
-  isHero = false,
-}: DsCardProps) {
-  return (
-    <section
-      className={cn(
-        "rounded-[var(--radius-3)] border border-[var(--border-hairline)] bg-[var(--surface)] shadow-[var(--shadow-rest)]",
-        isHero &&
-          "border-[var(--accent-soft-strong)] shadow-[var(--shadow-raised)]",
-        className,
-      )}
-    >
-      {(title || subtitle || headerAction) && (
-        <header className="flex items-start justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-4">
-          <div>
-            {title && (
-              <h3 className="text-sm font-semibold text-[var(--ink)]">
-                {title}
-              </h3>
-            )}
-            {subtitle && (
-              <p className="mt-1 text-xs text-[var(--ink-muted)]">{subtitle}</p>
-            )}
-          </div>
-          {headerAction}
-        </header>
-      )}
-      <div className="p-5">{children}</div>
-    </section>
-  );
-}
-export function DsMetricCard({
+export function IconButton({
   label,
-  value,
-  subtext,
-  icon,
-  trend,
-}: {
-  label: string;
-  value: React.ReactNode;
-  subtext?: string;
-  icon?: React.ReactNode;
-  isHero?: boolean;
-  trend?: string;
-}) {
-  return (
-    <div className="rounded-[var(--radius-3)] border border-[var(--border-hairline)] bg-[var(--surface)] p-5 shadow-[var(--shadow-rest)]">
-      <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-        <span>{label}</span>
-        {icon}
-      </div>
-      <div className="mt-3 font-mono text-2xl font-semibold tabular-nums text-[var(--ink)]">
-        {value}
-      </div>
-      {(trend || subtext) && (
-        <div className="mt-2 flex gap-2 text-xs text-[var(--ink-muted)]">
-          {trend && <span className="text-[var(--success)]">{trend}</span>}
-          {subtext}
-        </div>
-      )}
-    </div>
-  );
-}
-export function DsEmptyState({
-  title = "Nothing here yet",
-  description = "Run a route to see the first result.",
-  icon,
-}: {
-  title?: string;
-  description?: string;
-  icon?: React.ReactNode;
-}) {
-  return (
-    <div className="rounded-[var(--radius-3)] border border-[var(--border-hairline)] bg-[var(--surface)] px-6 py-12 text-center">
-      <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
-        {icon ?? <Sparkles className="size-5" />}
-      </div>
-      <h4 className="mt-4 text-sm font-semibold">{title}</h4>
-      <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--ink-muted)]">
-        {description}
-      </p>
-    </div>
-  );
-}
-export function Chip({
-  children,
   className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-sunken)] px-2 py-1 text-xs text-[var(--ink-muted)]",
-        className,
-      )}
-    >
-      {children}
-    </span>
+    <Tip text={label}>
+      <button
+        type="button"
+        aria-label={label}
+        className={cn(
+          "inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-colors hover:bg-sunken hover:text-ink disabled:pointer-events-none disabled:opacity-40",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </button>
+    </Tip>
   );
 }
-export function Kbd({ children }: { children: React.ReactNode }) {
+
+export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState("copied");
+    } catch {
+      setState("failed");
+    }
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState("idle"), 1800);
+  };
   return (
-    <kbd className="inline-flex min-w-[32px] justify-center rounded-[var(--radius-1)] border border-[var(--border-strong)] bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-[11px] leading-4 text-[var(--ink-faint)]">
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={copy}
+      icon={
+        state === "copied" ? (
+          <Check aria-hidden="true" className="size-3.5 text-ok" />
+        ) : (
+          <Copy aria-hidden="true" className="size-3.5" />
+        )
+      }
+    >
+      <span aria-live="polite">
+        {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : label}
+      </span>
+    </Button>
+  );
+}
+
+export function Tip({ text, children }: { text: ReactNode; children: ReactElement }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger delay={250} render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner sideOffset={6} className="z-[70]">
+          <Tooltip.Popup className="max-w-72 rounded-sm bg-ink px-2.5 py-1.5 text-xs text-canvas shadow-floating">
+            {text}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
+export function Kbd({ children }: { children: ReactNode }) {
+  return (
+    <kbd className="rounded-[5px] border border-line-strong px-1.5 font-mono text-[11px] leading-[18px] text-ink-faint">
       {children}
     </kbd>
   );
 }
-export function Skeleton({ className }: { className?: string }) {
-  return (
-    <span
-      className={cn(
-        "skeleton-shimmer block rounded-[var(--radius-1)]",
-        className,
-      )}
-      aria-hidden="true"
-    />
-  );
-}
-export function PageHeader({
-  title,
-  description,
-  eyebrow,
-  action,
-}: {
-  title: string;
-  description: string;
-  eyebrow?: string;
-  action?: React.ReactNode;
-}) {
-  return (
-    <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-hairline)] px-4 py-5 sm:px-8">
-      <div>
-        {eyebrow && (
-          <p className="mb-1 text-xs font-medium text-[var(--accent)]">
-            {eyebrow}
-          </p>
-        )}
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
-          {title}
-        </h1>
-        <p className="mt-1 max-w-2xl text-sm text-[var(--ink-muted)]">
-          {description}
-        </p>
-      </div>
-      {action}
-    </header>
-  );
-}
-export function SegmentedControl({
+
+// ─── Choices ─────────────────────────────────────────────────
+
+export function SegmentedControl<T extends string>({
+  label,
   options,
   value,
   onChange,
+  className,
 }: {
-  options: Array<{ value: string; label: string }>;
-  value: string;
-  onChange: (value: string) => void;
+  label: string;
+  options: ReadonlyArray<{ value: T; label: string; hint?: string }>;
+  value: T;
+  onChange: (value: T) => void;
+  className?: string;
+}) {
+  const name = useId();
+  return (
+    <fieldset className={cn("inline-flex rounded-md bg-sunken p-1", className)}>
+      <legend className="sr-only">{label}</legend>
+      {options.map((option) => (
+        <label
+          key={option.value}
+          title={option.hint}
+          className="relative flex-1 cursor-pointer rounded-sm px-3 py-1.5 text-center text-[13px] whitespace-nowrap text-ink-muted transition-colors hover:text-ink has-checked:bg-segment has-checked:font-medium has-checked:text-ink has-checked:shadow-rest has-focus-visible:outline-2 has-focus-visible:outline-signal"
+        >
+          <input
+            type="radio"
+            name={name}
+            value={option.value}
+            checked={value === option.value}
+            onChange={() => onChange(option.value)}
+            className="sr-only"
+          />
+          {option.label}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  disabled?: boolean;
 }) {
   return (
-    <div
-      className="inline-flex rounded-[var(--radius-2)] bg-[var(--surface-sunken)] p-1"
-      role="group"
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "relative h-7 w-12 shrink-0 rounded-full border transition-colors duration-200 disabled:opacity-50",
+        checked ? "border-transparent bg-signal-fill" : "border-line-strong bg-sunken",
+      )}
     >
-      {options.map((option) => (
-        <button
-          type="button"
-          key={option.value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "rounded-[var(--radius-1)] px-3 py-1.5 text-xs transition-colors",
-            value === option.value
-              ? "bg-[var(--surface)] font-medium text-[var(--ink)] shadow-[var(--shadow-rest)]"
-              : "text-[var(--ink-muted)] hover:text-[var(--ink)]",
-          )}
-          aria-pressed={value === option.value}
-        >
-          {option.label}
-        </button>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "absolute top-1/2 left-[3px] size-5 -translate-y-1/2 rounded-full bg-white shadow-rest transition-transform duration-200 ease-standard",
+          checked && "translate-x-5",
+        )}
+      />
+    </button>
+  );
+}
+
+export function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  error?: string | null;
+  children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: true }) => ReactNode;
+}) {
+  const id = useId();
+  const note = error ?? hint;
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="block text-[13px] font-medium">
+        {label}
+      </label>
+      {children({
+        id,
+        ...(note ? { "aria-describedby": `${id}-note` } : {}),
+        ...(error ? { "aria-invalid": true as const } : {}),
+      })}
+      {note && (
+        <p id={`${id}-note`} className={cn("text-xs", error ? "text-bad" : "text-ink-faint")}>
+          {note}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ─── Containers ──────────────────────────────────────────────
+
+export function Card({
+  title,
+  description,
+  action,
+  children,
+  className,
+  flush = false,
+}: {
+  title?: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  /** Let the content reach the card's edges, for tables. */
+  flush?: boolean;
+}) {
+  return (
+    <section
+      className={cn("min-w-0 rounded-lg border border-line bg-surface shadow-rest", className)}
+    >
+      {(title || action) && (
+        <header className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5 pb-4">
+          <div className="min-w-0">
+            {title && <h2 className="text-base font-semibold">{title}</h2>}
+            {description && (
+              <p className="mt-0.5 max-w-2xl text-[13px] text-ink-muted">{description}</p>
+            )}
+          </div>
+          {action}
+        </header>
+      )}
+      <div className={cn(!flush && "px-5 pb-5", !flush && !title && !action && "pt-5")}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function Stat({
+  label,
+  value,
+  note,
+}: {
+  label: string;
+  value: ReactNode;
+  note?: ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border border-line bg-surface p-5 shadow-rest">
+      <p className="text-[13px] text-ink-muted">{label}</p>
+      <p className="mt-1 font-display text-[28px] leading-9 font-semibold tracking-tight">{value}</p>
+      {note && <p className="mt-1 text-xs text-ink-faint">{note}</p>}
+    </div>
+  );
+}
+
+const tones = {
+  neutral: "bg-sunken text-ink-muted",
+  signal: "bg-signal-soft text-signal-ink",
+  ok: "bg-ok-soft text-ok",
+  warn: "bg-warn-soft text-warn",
+  bad: "bg-bad-soft text-bad",
+};
+export type Tone = keyof typeof tones;
+
+export function Chip({
+  tone = "neutral",
+  icon,
+  children,
+  className,
+}: {
+  tone?: Tone;
+  icon?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-sm px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+        tones[tone],
+        className,
+      )}
+    >
+      {icon}
+      {children}
+    </span>
+  );
+}
+
+/** A thin bar for what is left of an allowance. */
+export function Meter({ value, label }: { value: number; label: string }) {
+  const share = Math.max(0, Math.min(1, value));
+  return (
+    <div
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(share * 100)}
+      className="h-1.5 w-full overflow-hidden rounded-full bg-sunken"
+    >
+      <div
+        className={cn(
+          "h-full origin-left rounded-full transition-transform duration-500 ease-emphasized",
+          share <= 0.1 ? "bg-bad" : share <= 0.3 ? "bg-warn" : "bg-ink",
+        )}
+        style={{ transform: `scaleX(${share})` }}
+      />
+    </div>
+  );
+}
+
+// ─── States ──────────────────────────────────────────────────
+
+export function Skeleton({ className }: { className?: string }) {
+  return <span aria-hidden="true" className={cn("skeleton block rounded-sm", className)} />;
+}
+
+export function LoadingCards({ count = 3 }: { count?: number }) {
+  return (
+    <div role="status" className="space-y-4">
+      <span className="sr-only">Loading</span>
+      {Array.from({ length: count }, (_, index) => (
+        <Skeleton key={index} className="h-36 rounded-lg" />
       ))}
     </div>
   );
 }
+
+export function EmptyState({
+  title,
+  children,
+  action,
+  icon,
+}: {
+  title: string;
+  children?: ReactNode;
+  action?: ReactNode;
+  icon?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center px-6 py-14 text-center">
+      {icon && <div className="mb-4 text-ink-faint">{icon}</div>}
+      <h3 className="text-base font-semibold">{title}</h3>
+      {children && <p className="mt-1 max-w-sm text-ink-muted">{children}</p>}
+      {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+export function Notice({
+  tone = "warn",
+  title,
+  children,
+  action,
+}: {
+  tone?: "warn" | "bad" | "neutral";
+  title?: string;
+  children: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      role={tone === "bad" ? "alert" : undefined}
+      className={cn(
+        "flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-line px-4 py-3",
+        tone === "warn" ? "bg-warn-soft" : tone === "bad" ? "bg-bad-soft" : "bg-sunken",
+      )}
+    >
+      {tone !== "neutral" && (
+        <TriangleAlert
+          aria-hidden="true"
+          className={cn("size-4 shrink-0", tone === "warn" ? "text-warn" : "text-bad")}
+        />
+      )}
+      <div className="min-w-0 flex-1 basis-56">
+        {title && <p className="font-medium">{title}</p>}
+        <div className="text-[13px] text-ink-muted">{children}</div>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function LoadError({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <Notice
+      tone="bad"
+      title="This could not be loaded"
+      action={
+        <Button variant="secondary" size="sm" onClick={retry}>
+          Try again
+        </Button>
+      }
+    >
+      {message}
+    </Notice>
+  );
+}
+
+// ─── Page and overlays ───────────────────────────────────────
+
+export function Page({
+  title,
+  description,
+  action,
+  children,
+}: {
+  title: string;
+  description: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mx-auto w-full max-w-[1360px] px-4 pt-6 pb-16 sm:px-6 lg:px-8 lg:pt-8">
+      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[28px] leading-9 font-semibold">{title}</h1>
+          <p className="mt-1 max-w-2xl text-ink-muted">{description}</p>
+        </div>
+        {action}
+      </header>
+      {children}
+    </div>
+  );
+}
+
+export function Sheet({
+  open,
+  onClose,
+  title,
+  description,
+  side = "right",
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  description?: ReactNode;
+  side?: "left" | "right";
+  children: ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="sheet-backdrop fixed inset-0 z-50 bg-black/35" />
+        <Dialog.Popup
+          style={{ "--sheet-from": side === "left" ? "-24px" : "24px" } as React.CSSProperties}
+          className={cn(
+            "sheet fixed inset-y-0 z-50 flex flex-col overflow-y-auto overscroll-contain bg-surface shadow-floating outline-none",
+            side === "left" ? "left-0 w-[264px]" : "right-0 w-full max-w-xl",
+          )}
+        >
+          <div
+            className={cn(
+              "flex items-start justify-between gap-4",
+              side === "left" ? "sr-only" : "px-6 pt-6 pb-4",
+            )}
+          >
+            <div>
+              <Dialog.Title className="text-xl font-semibold">{title}</Dialog.Title>
+              {description && (
+                <Dialog.Description className="mt-0.5 text-[13px] text-ink-muted">
+                  {description}
+                </Dialog.Description>
+              )}
+            </div>
+            <Dialog.Close
+              aria-label="Close"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-ink-muted hover:bg-sunken hover:text-ink"
+            >
+              <X aria-hidden="true" className="size-4" />
+            </Dialog.Close>
+          </div>
+          {children}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** Ask before something that cannot be undone. */
+export function ConfirmButton({
+  children,
+  title,
+  body,
+  confirm,
+  onConfirm,
+  ...button
+}: Omit<Parameters<typeof Button>[0], "onClick" | "title"> & {
+  title: string;
+  body: string;
+  confirm: string;
+  onConfirm: () => Promise<void> | void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await onConfirm();
+    } finally {
+      setBusy(false);
+      setOpen(false);
+    }
+  };
+  return (
+    <>
+      <Button {...button} onClick={() => setOpen(true)}>
+        {children}
+      </Button>
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="sheet-backdrop fixed inset-0 z-50 bg-black/35" />
+          <Dialog.Popup className="sheet-backdrop fixed inset-x-4 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-lg bg-surface p-6 shadow-floating outline-none">
+            <Dialog.Title className="text-xl font-semibold">{title}</Dialog.Title>
+            <Dialog.Description className="mt-2 text-ink-muted">{body}</Dialog.Description>
+            <div className="mt-6 flex justify-end gap-2">
+              <Dialog.Close className={buttonClass("secondary")}>Cancel</Dialog.Close>
+              <Button variant="danger" busy={busy} onClick={run}>
+                {confirm}
+              </Button>
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}
+
+export const th = "px-5 py-2.5 text-left text-xs font-medium text-ink-faint whitespace-nowrap";
+export const td = "px-5 py-3 align-middle";

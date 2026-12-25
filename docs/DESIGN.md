@@ -2,43 +2,53 @@
 
 ## Direction
 
-ModelRoute is a precise control plane printed on warm paper: calm, clear, high-contrast, and operational. The interface uses warm neutral surfaces, generous whitespace, hairline borders, restrained elevation, and vermilion active routing signals. It should feel like trusted infrastructure software, not a generic AI dashboard or writing assistant.
+ModelRoute is a precise control plane printed on warm paper: calm, clear, high-contrast, and operational. The interface uses warm neutral surfaces, generous whitespace, hairline borders, restrained elevation, and vermilion for what is active. It should feel like trusted infrastructure software, not a generic AI dashboard.
+
+The signature element is the **routing receipt**: a paper slip with a torn lower edge that states which model answered, on what evidence, and which checks passed. It appears in the playground and on the landing page. Keep everything around it quiet, and do not use the torn edge for anything else.
 
 ## Foundations
 
-- Canvas: `#F6F4EF`; surfaces: `#FFFFFF`; sunken surface: `#EFECE5`.
-- Ink: `#16130F`; muted ink: `#5E5A52`; faint ink: `#9A958B`.
-- Hairline border: `rgba(22,19,15,0.08)`; strong border: `rgba(22,19,15,0.14)`.
-- Accent: vermilion `#FF4A1C`, with a restrained tint and hover token reserved for active routes, focus rings, and primary actions. Keep the accent consistent in both themes.
-- Provider hues are fixed: Groq `#2F54EB`, Gemini `#0E9F8E`, and OpenRouter `#7C3AED`.
-- Status colors are success `#14803C`, warning `#B54708`, and danger `#D92D20`, each paired with a 10% tint.
-- Radius scale: 8, 12, 16, 24px. Spacing follows a 4px grid.
-- Elevation uses three warm-tinted layers: rest, raised, and floating. No harsh black shadows.
+Values live in `src/app/globals.css`: light on `:root`, dark on `[data-theme="dark"]`. Components use the Tailwind names (`bg-surface`, `text-ink-muted`, `border-line`), never raw hex.
+
+- Canvas `#F6F4EF`, surface `#FFFFFF`, sunken `#EFEBE4`.
+- Ink `#16130F`, muted `#5E5A52`, faint `#6F6A60`. All three pass AA on every surface, so faint ink is safe for small text.
+- Accent: vermilion `#FF4A1C` for marks, focus rings and the active state. It is too light for text, so use `signal-ink` for text and `signal-fill` for filled buttons.
+- Provider hues: Groq `#2F54EB`, Gemini `#0E9F8E`, OpenRouter `#7C3AED`, Cloudflare `#B7791F`, NVIDIA `#4D8A10`, OVHcloud `#C7327A`, each with a lighter dark-theme step. Several are hard to tell apart with a colour vision deficiency, so a provider dot always sits beside a name and never carries meaning alone. Do not use these hues as chart series.
+- Status: success, warning and danger, each with a soft tint. Always paired with words or an icon.
+- Radius 8, 12, 16 and 24px. Spacing on a 4px grid.
+- Elevation: rest, raised and floating, warm-tinted.
 
 ## Type
 
-Bricolage Grotesque is used for headings and display text. Geist is used for UI and body copy. Geist Mono is limited to code, IDs, tabular numbers, and prompt/output panels. Type sizes are 12, 13, 14, 16, 20, 28, and 40px. Labels use sentence case; no all-caps mono micro-labels.
+Bricolage Grotesque for headings and display. Geist for interface and body text. Geist Mono only for code, IDs, and numbers in columns. Sizes in the dashboard are 12, 13, 14, 16, 20 and 28px. Public pages add 15 and 18px body text and display sizes from 40 to 68px. Sentence case everywhere.
+
+## Words
+
+Say what a thing does in plain language: "Best answer", "Save quota", "Answered by a backup". Button labels name the action and keep that name in the confirmation. Errors say what happened and what to do next. Example numbers are labelled as examples.
 
 ## Layout
 
-The sidebar is 264px on desktop. Content is capped at 1360px with page padding of 32px on desktop, 24px on tablet, and 16px on mobile. At 390px the sidebar becomes a drawer or bottom sheet. All layouts must preserve readable controls and stable dimensions.
+The sidebar is 264px on desktop and a sheet below 1024px. Dashboard content is capped at 1360px and public pages at 1200px. Page padding is 32, 24 and 16px. Wide tables scroll inside their own card, so the page never scrolls sideways.
 
 ## Motion
 
-Motion is transform and opacity only, with reduced-motion fallbacks. The standard easing is `cubic-bezier(0.2, 0, 0, 1)` and emphasized easing is `cubic-bezier(0.16, 1, 0.3, 1)`. Micro, base, and page durations are 120ms, 220ms, and 420ms. UI springs use stiffness 380 and damping 32. Page content fades and rises 8px with a 40ms child stagger. Active navigation and segmented controls use shared layout indicators.
+Transform and opacity only, 120 to 420ms, with `cubic-bezier(0.2, 0, 0, 1)` or the emphasised `cubic-bezier(0.16, 1, 0.3, 1)`. A receipt rises 8px as it prints, bars grow once, sheets slide 24px, and streaming text has a blinking caret. All of it stops under reduced motion.
 
-Buttons press down by 1px and step up one shadow level on hover. Counts animate on mount, charts draw in on first view, lists stagger into place, and drawers scale from 0.98 with a fading backdrop. Streaming output uses a blinking caret and stable scrolling.
+## Charts
+
+Charts are plain HTML in the page's own components. One hue (`--chart`) for amounts, danger for failures, and one hue from light to strong (`--scale`) for pass rates. Cells and bars show their value on hover, and every chart has its numbers as text or a table.
 
 ## Shared primitives
 
-Use the shared design-system primitives for Card, Stat, Chip, ProviderDot, SegmentedControl, DataTable, Drawer, EmptyState, Skeleton, PageHeader, and Kbd. shadcn/ui remains the accessible behavioral base, but its visual treatment comes only from the token layer and variants. Components must expose hover, focus-visible, active, disabled, and loading states where applicable.
+`src/components/design-system` holds Button, IconButton, CopyButton, SegmentedControl, Switch, Field, Card, Stat, Chip, Meter, Notice, EmptyState, LoadError, Page, Sheet, ConfirmButton and the rest. Dialogs and tooltips are built on Base UI. Use `buttonClass` from `button-class.ts` for links that look like buttons, including in server components.
 
 ## Product surfaces
 
-The app shell contains the ModelRoute wordmark, six route-aware navigation items with `⌘1` through `⌘6` keycaps, an infrastructure status panel for Groq, Gemini, and OpenRouter, a page header, and the circuit breaker state. The dashboard routes retain their existing data flow and behavior while adopting these shared primitives.
+- **Public:** landing page (`/`) and observatory (`/observatory`).
+- **Dashboard:** Playground, Models, Night Shift, Requests, Analytics, Routing policy, API keys. `Alt` or `⌥` with 1 to 7 opens them in that order.
 
-The six product views are Playground Studio, Request Audit Logs, Analytics & Costs, Routing Policy, Eval Harness, and API Credentials. Each view should prioritize the primary workflow, keep dense data scannable, and use real empty, loading, error, and responsive states.
+Every view has real loading, empty, error and narrow-screen states. Data that comes from nowhere is never shown.
 
-## Accessibility and theme architecture
+## Accessibility
 
-Use semantic controls, keyboard navigation, visible 2px accent focus rings, WCAG AA contrast, and reduced-motion media queries. Light values live on `:root`; the same semantic variables are overridden under `[data-theme="dark"]` so dark theme work does not require component rewrites.
+Semantic controls, keyboard access to everything, visible 2px focus rings, WCAG AA contrast in both themes, live regions for results, and a skip link. The theme follows the system until someone picks one.
