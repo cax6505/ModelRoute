@@ -1,636 +1,422 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ChevronDown, Square, ThumbsDown, ThumbsUp } from "lucide-react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import {
-  Brain,
-  Check,
-  Clipboard,
-  Code2,
-  FileText,
-  HelpCircle,
-  Lightbulb,
-  Languages,
-  LoaderCircle,
-  PenLine,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  X,
-} from "lucide-react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  DsButton,
-  DsCard,
-  DsEmptyState,
-  DsIntentBadge,
-  DsProviderBadge,
+  Button,
+  buttonClass,
+  Card,
+  CopyButton,
+  EmptyState,
+  Field,
+  IconButton,
+  Kbd,
+  Notice,
+  Page,
   SegmentedControl,
 } from "@/components/design-system";
+import { Markdown } from "@/components/markdown";
+import { ReceiptSlip, type ReceiptData } from "@/components/receipt";
+import { useWorkspace } from "@/components/workspace";
+import { api, errorText, readError } from "@/lib/client";
+import { TASK_TYPES, type PriorityMode, type VerifySpec } from "@/lib/core/types";
+import { PRIORITY_LABELS, taskLabel } from "@/lib/format";
+import { readEvents } from "@/lib/sse";
+import { cn } from "@/lib/utils";
 
-interface TraceStep {
-  label: string;
-  detail: string;
-}
+const PRIORITIES = [
+  { value: "quality", label: PRIORITY_LABELS.quality, hint: "Uses the model with the best record on this kind of task" },
+  { value: "fast", label: PRIORITY_LABELS.fast, hint: "Favours the lowest response time" },
+  { value: "cheap", label: PRIORITY_LABELS.cheap, hint: "Spends the most plentiful free allowance first" },
+] as const;
 
-interface RoutingDecision {
-  taskType: string;
-  classifierMode: string;
-  classifierConfidence: number;
-  provider: string;
-  model: string;
-  reason: string;
-  fallbacksConsidered: Array<{
-    provider: string;
-    model: string;
-    reason: string;
-  }>;
-  latencyMs?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  estimatedCostUsd?: number;
-  trace?: TraceStep[];
-}
+const VERIFY_MODES = [
+  { value: "auto", label: "Automatic", hint: "Checks whatever can be checked" },
+  { value: "strict", label: "Hold until checked", hint: "Shows the answer only after it passes" },
+  { value: "off", label: "Off" },
+] as const;
 
-function renderInlineMarkdown(text: string): ReactNode[] {
-  const tokenPattern = /(\*\*[^*]+?\*\*|__.+?__|~~.+?~~|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*[^*\n]+?\*|_[^_\n]+?_)/g;
-  return text.split(tokenPattern).filter(Boolean).map((token, index) => {
-    const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
-    if (link) {
-      return <a key={index} href={link[2]} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline decoration-[var(--accent-soft-strong)] underline-offset-2 hover:decoration-[var(--accent)]">{link[1]}</a>;
-    }
-    if (token.startsWith("**") && token.endsWith("**")) {
-      return <strong key={index} className="font-semibold text-[var(--ink)]">{token.slice(2, -2)}</strong>;
-    }
-    if (token.startsWith("__") && token.endsWith("__")) {
-      return <strong key={index} className="font-semibold text-[var(--ink)]">{token.slice(2, -2)}</strong>;
-    }
-    if (token.startsWith("~~") && token.endsWith("~~")) {
-      return <del key={index}>{token.slice(2, -2)}</del>;
-    }
-    if (token.startsWith("`") && token.endsWith("`")) {
-      return <code key={index} className="rounded bg-[var(--surface-sunken)] px-1.5 py-0.5 font-mono text-[0.9em]">{token.slice(1, -1)}</code>;
-    }
-    if ((token.startsWith("*") && token.endsWith("*")) || (token.startsWith("_") && token.endsWith("_"))) {
-      return <em key={index}>{token.slice(1, -1)}</em>;
-    }
-    return token;
-  });
-}
-
-function MarkdownResponse({ content }: { content: string }) {
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: ReactNode[] = [];
-  let lineIndex = 0;
-  let blockIndex = 0;
-
-  const isBlockStart = (line: string) =>
-    /^\s{0,3}(?:#{1,6}\s|```|~~~|>\s?|[-*_]\s*[-*_]\s*[-*_]|[-+*]\s+|\d+\.\s+)/.test(line);
-
-  while (lineIndex < lines.length) {
-    const line = lines[lineIndex];
-    if (!line.trim()) {
-      lineIndex++;
-      continue;
-    }
-
-    const fence = line.match(/^\s{0,3}(```+|~~~+)(.*)$/);
-    if (fence) {
-      const codeLines: string[] = [];
-      const marker = fence[1][0];
-      const language = fence[2].trim();
-      lineIndex++;
-      while (lineIndex < lines.length && !new RegExp(`^\\s{0,3}${marker}{3,}\\s*$`).test(lines[lineIndex])) {
-        codeLines.push(lines[lineIndex]);
-        lineIndex++;
-      }
-      if (lineIndex < lines.length) lineIndex++;
-      blocks.push(
-        <pre key={blockIndex++} className="my-4 overflow-x-auto rounded-[var(--radius-2)] border border-[var(--border-hairline)] bg-[var(--canvas)] p-4 font-mono text-xs leading-6 text-[var(--ink)]">
-          <code data-language={language || undefined}>{codeLines.join("\n")}</code>
-        </pre>,
-      );
-      continue;
-    }
-
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) {
-      const level = heading[1].length;
-      const className = level <= 2 ? "mt-5 mb-2 text-lg font-semibold" : "mt-4 mb-1.5 text-base font-semibold";
-      blocks.push(<h3 key={blockIndex++} className={`${className} text-[var(--ink)]`}>{renderInlineMarkdown(heading[2])}</h3>);
-      lineIndex++;
-      continue;
-    }
-
-    if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(line)) {
-      blocks.push(<hr key={blockIndex++} className="my-5 border-[var(--border-strong)]" />);
-      lineIndex++;
-      continue;
-    }
-
-    const isTableDivider = (value: string) => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(value);
-    if (line.includes("|") && lineIndex + 1 < lines.length && isTableDivider(lines[lineIndex + 1])) {
-      const cells = (value: string) => value.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
-      const headers = cells(line);
-      lineIndex += 2;
-      const rows: string[][] = [];
-      while (lineIndex < lines.length && lines[lineIndex].includes("|") && lines[lineIndex].trim()) {
-        rows.push(cells(lines[lineIndex]));
-        lineIndex++;
-      }
-      blocks.push(
-        <div key={blockIndex++} className="my-4 overflow-x-auto rounded-[var(--radius-1)] border border-[var(--border-hairline)]">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-[var(--surface-sunken)]"><tr>{headers.map((cell, index) => <th key={index} className="border-b border-[var(--border-hairline)] px-3 py-2 font-semibold">{renderInlineMarkdown(cell)}</th>)}</tr></thead>
-            <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex} className="border-b border-[var(--border-hairline)] last:border-0">{headers.map((_, cellIndex) => <td key={cellIndex} className="px-3 py-2 align-top">{renderInlineMarkdown(row[cellIndex] ?? "")}</td>)}</tr>)}</tbody>
-          </table>
-        </div>,
-      );
-      continue;
-    }
-
-    if (/^\s{0,3}>/.test(line)) {
-      const quoteLines: string[] = [];
-      while (lineIndex < lines.length && /^\s{0,3}>/.test(lines[lineIndex])) {
-        quoteLines.push(lines[lineIndex++].replace(/^\s{0,3}>\s?/, ""));
-      }
-      blocks.push(<blockquote key={blockIndex++} className="my-3 border-l-2 border-[var(--accent)] pl-4 text-[var(--ink-muted)]">{quoteLines.map((quoteLine) => <p key={quoteLine}>{renderInlineMarkdown(quoteLine)}</p>)}</blockquote>);
-      continue;
-    }
-
-    const listMatch = line.match(/^\s{0,3}([-+*]|\d+\.)\s+(.+)$/);
-    if (listMatch) {
-      const ordered = /^\d+\.$/.test(listMatch[1]);
-      const items: string[] = [];
-      while (lineIndex < lines.length) {
-        const item = lines[lineIndex].match(/^\s{0,3}([-+*]|\d+\.)\s+(.+)$/);
-        if (!item || /^\d+\.$/.test(item[1]) !== ordered) break;
-        items.push(item[2]);
-        lineIndex++;
-      }
-      const List = ordered ? "ol" : "ul";
-      blocks.push(<List key={blockIndex++} className={`my-3 space-y-1.5 pl-6 ${ordered ? "list-decimal" : "list-disc"}`}>{items.map((item, index) => <li key={`${index}-${item}`} className="pl-1">{renderInlineMarkdown(item)}</li>)}</List>);
-      continue;
-    }
-
-    const paragraphLines = [line];
-    lineIndex++;
-    while (lineIndex < lines.length && lines[lineIndex].trim() && !isBlockStart(lines[lineIndex])) {
-      paragraphLines.push(lines[lineIndex]);
-      lineIndex++;
-    }
-    blocks.push(<p key={blockIndex++} className="my-3 leading-7">{renderInlineMarkdown(paragraphLines.join(" "))}</p>);
-  }
-
-  return <>{blocks}</>;
-}
-
-const workloadOptions = [
+const EXAMPLES: Array<{ label: string; prompt: string; tests?: string; json?: boolean }> = [
   {
-    title: "Code synthesis",
-    task: "code_generation",
-    icon: Code2,
+    label: "Code with a test",
     prompt:
-      "Write an optimized Python function to check if a number is prime. Include type hints and time complexity analysis.",
+      "Write a JavaScript function slugify(text) that lowercases text, turns runs of non-alphanumeric characters into single hyphens, and trims hyphens from both ends.",
+    tests:
+      'assert(slugify("Hello, World!") === "hello-world");\nassert(slugify("  a  b  ") === "a-b");\nassert(slugify("--x--") === "x");',
   },
   {
-    title: "Technical summary",
-    task: "summarization",
-    icon: FileText,
+    label: "Pull out JSON",
     prompt:
-      "Summarize the core architectural differences between REST APIs and GraphQL in 3 concise bullet points.",
+      'Return JSON with the keys name, date and total from this note: "Invoice for Priya Raman, 4 March 2026, amount due 1,280 euros."',
+    json: true,
   },
   {
-    title: "Entity extraction",
-    task: "extraction",
-    icon: Sparkles,
+    label: "Work through a puzzle",
     prompt:
-      'Extract customer emails, order IDs, and totals into valid JSON: "User john@example.com created order #ORD-9981 totaling $149.50."',
-  },
-  {
-    title: "Technical translation",
-    task: "translation",
-    icon: Languages,
-    prompt:
-      'Translate this notification into French: "Your API key quota is operating at 80% capacity. Upgrade to prevent interruption."',
-  },
-  {
-    title: "Reasoning review",
-    task: "reasoning",
-    icon: Lightbulb,
-    prompt:
-      "Compare a queue and a stack, then recommend which one fits a browser history implementation and explain why.",
-  },
-  {
-    title: "Quick answer",
-    task: "simple_qa",
-    icon: HelpCircle,
-    prompt: "What does an HTTP 404 status code mean, and what is the usual fix?",
-  },
-  {
-    title: "Creative brief",
-    task: "creative_writing",
-    icon: PenLine,
-    prompt:
-      "Write three playful product taglines for a calm, reliable API gateway.",
-  },
-  {
-    title: "Open-ended planning",
-    task: "general",
-    icon: Brain,
-    prompt:
-      "Help me decide how to organize a small team's first week of reliability work.",
+      "Three friends split a bill. Ana pays twice what Ben pays, and Cleo pays 6 more than Ben. The total is 66. What does each person pay?",
   },
 ];
+
+interface Run {
+  status: "waiting" | "streaming" | "done" | "stopped" | "failed";
+  text: string;
+  receipt: ReceiptData | null;
+  error: string | null;
+}
+
+/** True when the text was cleared or swapped for another prompt, not edited. */
+function isNewPrompt(before: string, after: string) {
+  const longest = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < longest && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < longest - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  return before.length > 0 && start + end <= longest * 0.2;
+}
+
 export default function PlaygroundPage() {
+  const { overview, reload } = useWorkspace();
   const [prompt, setPrompt] = useState("");
-  const [priority, setPriority] = useState("quality");
-  const [taskHint, setTaskHint] = useState("");
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [response, setResponse] = useState("");
-  const [routingDecision, setRoutingDecision] =
-    useState<RoutingDecision | null>(null);
-  const [trace, setTrace] = useState<TraceStep[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [visibleWorkloads, setVisibleWorkloads] = useState(() =>
-    workloadOptions.slice(0, 4),
-  );
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const responseViewportRef = useRef<HTMLDivElement>(null);
-  const followResponseRef = useRef(true);
-  useEffect(() => {
-    const viewport = responseViewportRef.current;
-    if (viewport && followResponseRef.current) {
-      viewport.scrollTop = viewport.scrollHeight;
+  const [priority, setPriority] = useState<PriorityMode>("quality");
+  const [task, setTask] = useState("");
+  const [mode, setMode] = useState<VerifySpec["mode"]>("auto");
+  const [tests, setTests] = useState("");
+  const [contains, setContains] = useState("");
+  const [json, setJson] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [run, setRun] = useState<Run | null>(null);
+  const controller = useRef<AbortController | null>(null);
+  const busy = run?.status === "waiting" || run?.status === "streaming";
+
+  useEffect(() => () => controller.current?.abort(), []);
+
+  const changePrompt = (next: string) => {
+    // Checks that were already used belong to the old prompt. Left in place
+    // they would fail good answers to the new one.
+    if (run && isNewPrompt(prompt, next)) {
+      setTests("");
+      setContains("");
+      setJson(false);
     }
-  }, [response]);
-  useEffect(() => {
-    const shuffled = [...workloadOptions].sort(() => Math.random() - 0.5);
-    const frame = window.requestAnimationFrame(() => {
-      setVisibleWorkloads(shuffled.slice(0, 4));
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
-  const handleSubmit = useCallback(async () => {
-    if (!prompt.trim() || isStreaming) return;
-    setIsStreaming(true);
-    setResponse("");
-    setRoutingDecision(null);
-    setTrace([]);
-    setError(null);
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
+    setPrompt(next);
+  };
+
+  const send = async () => {
+    if (!prompt.trim() || busy) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setRun({ status: "waiting", text: "", receipt: null, error: null });
+    const update = (change: Partial<Run> | ((run: Run) => Partial<Run>)) =>
+      setRun((previous) =>
+        previous && controller.current === abort
+          ? { ...previous, ...(typeof change === "function" ? change(previous) : change) }
+          : previous,
+      );
+    const required = contains.split(",").map((item) => item.trim()).filter(Boolean);
+    let finished = false;
     try {
-      const body: Record<string, unknown> = {
-        prompt: prompt.trim(),
-        priority,
-        stream: true,
-      };
-      if (taskHint) body.taskHint = taskHint;
-      const res = await fetch("/api/route", {
+      const response = await fetch("/api/route", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: abortController.signal,
+        signal: abort.signal,
+        body: JSON.stringify({
+          prompt,
+          priority,
+          stream: true,
+          ...(task ? { taskHint: task } : {}),
+          verify: {
+            mode,
+            ...(mode !== "off" && tests.trim() ? { tests } : {}),
+            ...(mode !== "off" && json ? { json } : {}),
+            ...(mode !== "off" && required.length ? { contains: required } : {}),
+          },
+        }),
       });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as {
-          error?: string;
-          retryAfterMs?: number;
-        } | null;
-        const retryAfterSeconds = payload?.retryAfterMs
-          ? Math.ceil(payload.retryAfterMs / 1000)
-          : null;
-        throw new Error(
-          payload?.error ??
-            (res.status === 429
-              ? `Too many requests. Please retry in ${retryAfterSeconds ?? 60} seconds.`
-              : `HTTP ${res.status}`),
-        );
-      }
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("No response stream available");
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          try {
-            const parsed = JSON.parse(line.slice(6));
-            if (parsed.taskType && parsed.provider && parsed.reason) {
-              setRoutingDecision(parsed);
-              setTrace(parsed.trace ?? []);
-            }
-            else if (parsed.content !== undefined)
-              setResponse((current) => current + parsed.content);
-            else if (parsed.latencyMs !== undefined)
-              setRoutingDecision((current) =>
-                current ? { ...current, ...parsed } : null,
-              );
-            else if (parsed.error) setError(parsed.error);
-          } catch {
-            /* Ignore partial JSON frames. */
-          }
+      if (!response.ok || !response.body) throw await readError(response);
+      for await (const event of readEvents(response.body)) {
+        if (event.name === "routing_decision") {
+          update({ receipt: event.data as ReceiptData, status: "streaming" });
+        } else if (event.name === "content") {
+          const { content } = event.data as { content: string };
+          update((current) => ({ text: current.text + content }));
+        } else if (event.name === "done") {
+          finished = true;
+          update({ receipt: event.data as ReceiptData, status: "done" });
+        } else if (event.name === "error") {
+          finished = true;
+          update({ status: "failed", error: (event.data as { error: string }).error });
         }
       }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        setError("Route cancelled. Partial output has been preserved.");
-      } else {
-        setError(err instanceof Error ? err.message : "Execution failed");
-      }
-    } finally {
-      abortControllerRef.current = null;
-      setIsStreaming(false);
+      if (!finished) update({ status: "failed", error: "The connection closed before the answer finished." });
+    } catch (error) {
+      if (abort.signal.aborted) update({ status: "stopped" });
+      else update({ status: "failed", error: errorText(error) });
     }
-  }, [isStreaming, priority, prompt, taskHint]);
-  const cancelRoute = () => abortControllerRef.current?.abort();
-  const copyResponse = () => {
-    if (!response) return;
-    void navigator.clipboard.writeText(response);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
+    void reload();
   };
+
+  const extraChecks = Number(Boolean(tests.trim())) + Number(json) + Number(Boolean(contains.trim()));
+  const readyModels =
+    overview?.providers.flatMap((provider) => (provider.configured ? provider.models : [])).length ?? null;
+
   return (
-    <div className="space-y-6 p-4 sm:p-8">
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(420px,.92fr)]">
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-[var(--accent)]">
-                Compose
-              </p>
-              <h2 className="text-lg font-semibold">
-                A prompt, routed with intent.
-              </h2>
-            </div>
-            <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-              {prompt.length} / 100,000
-            </span>
-          </div>
-          <DsCard
-            className="overflow-hidden"
-            title="Prompt input"
-            subtitle="The router classifies the task, checks provider health, and selects the strongest available path."
+    <Page
+      title="Playground"
+      description="Ask anything. ModelRoute picks a free model, checks the answer, and shows you why."
+    >
+      {readyModels !== null && readyModels < 2 && (
+        <div className="mb-5">
+          <Notice
+            title={readyModels ? "Only one model is connected" : "No models are connected"}
+            action={
+              <Link href="/dashboard/models" className={buttonClass("secondary", "sm")}>
+                Add a free key
+              </Link>
+            }
           >
-            <textarea
-              id="prompt-input"
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder="Describe the work you want a model to do..."
-              className="min-h-[290px] w-full resize-y border-0 bg-transparent font-mono text-[15px] leading-7 text-[var(--ink)] outline-none placeholder:text-[var(--ink-faint)]"
-            />
-            <div className="mt-5 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-hairline)] pt-4">
-              <div className="flex flex-wrap gap-4">
-                <div>
-                  <label className="mb-2 block text-xs font-medium text-[var(--ink-muted)]">
-                    Priority
-                  </label>
-                  <SegmentedControl
-                    options={[
-                      { value: "quality", label: "Quality" },
-                      { value: "fast", label: "Fast" },
-                      { value: "cheap", label: "Cheap" },
-                    ]}
-                    value={priority}
-                    onChange={setPriority}
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="task-hint-select"
-                    className="mb-2 block text-xs font-medium text-[var(--ink-muted)]"
-                  >
-                    Classification override
-                  </label>
-                  <Select
-                    value={taskHint}
-                    onValueChange={(value) => setTaskHint(value === "auto" ? "" : value ?? "")}
-                  >
-                    <SelectTrigger
-                      id="task-hint-select"
-                      className="h-9 w-[180px] border-[var(--border-strong)] bg-[var(--surface)] text-xs"
-                    >
-                      <SelectValue placeholder="Auto-classify" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">Auto-classify</SelectItem>
-                      <SelectItem value="code_generation">
-                        Code generation
-                      </SelectItem>
-                      <SelectItem value="summarization">
-                        Summarization
-                      </SelectItem>
-                      <SelectItem value="extraction">Extraction</SelectItem>
-                      <SelectItem value="creative_writing">
-                        Creative writing
-                      </SelectItem>
-                      <SelectItem value="reasoning">Reasoning</SelectItem>
-                      <SelectItem value="simple_qa">Simple Q&A</SelectItem>
-                      <SelectItem value="translation">Translation</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <DsButton
-                onClick={isStreaming ? cancelRoute : handleSubmit}
-                disabled={!prompt.trim()}
-                isLoading={false}
-                icon={isStreaming ? <X className="size-4" /> : <Send className="size-4" />}
-              >
-                {isStreaming ? "Cancel route" : "Execute route"}{" "}
-                {!isStreaming && <span className="font-mono text-xs opacity-70">⌘↵</span>}
-              </DsButton>
-            </div>
-          </DsCard>
+            {readyModels
+              ? "It needs no key, but takes two requests a minute and gives short answers. A free key from any provider adds more."
+              : "Add a key for any provider to start. They are all free."}
+          </Notice>
         </div>
-        <div className="space-y-5">
-          {routingDecision ? (
-            <DsCard
-              title="Routing decision"
-              headerAction={
-                <DsProviderBadge provider={routingDecision.provider} />
-              }
-            >
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {[
-                  [
-                    "Task type",
-                    <DsIntentBadge
-                      key="intent"
-                      intent={routingDecision.taskType}
-                    />,
-                  ],
-                  ["Model", routingDecision.model],
-                  [
-                    "Confidence",
-                    `${Math.round(routingDecision.classifierConfidence * 100)}%`,
-                  ],
-                  [
-                    "Latency",
-                    routingDecision.latencyMs
-                      ? `${routingDecision.latencyMs} ms`
-                      : "Pending",
-                  ],
-                ].map(([label, value]) => (
-                  <div
-                    key={String(label)}
-                    className="rounded-[var(--radius-1)] bg-[var(--surface-sunken)] p-3"
-                  >
-                    <span className="block text-xs text-[var(--ink-muted)]">
-                      {label}
-                    </span>
-                    <span className="mt-1 block truncate font-mono text-xs font-medium">
-                      {value}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-[var(--surface-sunken)]">
-                <div
-                  className="h-full rounded-full bg-[var(--accent)]"
-                  style={{
-                    width: `${routingDecision.classifierConfidence * 100}%`,
-                  }}
-                />
-              </div>
-              <details className="mt-4 border-t border-[var(--border-hairline)] pt-4">
-                <summary className="cursor-pointer text-xs font-medium text-[var(--ink-muted)]">
-                  Why this route
-                </summary>
-                <p className="mt-3 font-mono text-xs leading-6 text-[var(--ink-muted)]">
-                  {routingDecision.reason}
-                </p>
-              </details>
-              {trace.length > 0 && (
-                <div className="mt-4 border-t border-[var(--border-hairline)] pt-4">
-                  <p className="mb-3 text-xs font-medium text-[var(--ink-muted)]">
-                    Decision trace
-                  </p>
-                  <ol className="space-y-3">
-                    {trace.map((step, index) => (
-                      <li key={step.label} className="flex gap-3 text-xs">
-                        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] font-mono text-[var(--accent)]">
-                          {index + 1}
-                        </span>
-                        <span className="min-w-0">
-                          <strong className="block font-medium text-[var(--ink)]">
-                            {step.label}
-                          </strong>
-                          <span className="mt-0.5 block break-words leading-5 text-[var(--ink-muted)]">
-                            {step.detail}
-                          </span>
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-            </DsCard>
-          ) : (
-            <DsEmptyState
-              title="No route resolved"
-              description="Choose a sample or write a prompt to see the classifier and provider decision."
-              icon={<Brain className="size-5" />}
+      )}
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="min-w-0 space-y-5">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void send();
+            }}
+            className="rounded-lg border border-line bg-surface shadow-rest focus-within:shadow-raised"
+          >
+            <label htmlFor="prompt" className="sr-only">
+              Prompt
+            </label>
+            <textarea
+              id="prompt"
+              value={prompt}
+              onChange={(event) => changePrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void send();
+                }
+              }}
+              rows={5}
+              placeholder="What do you need?"
+              className="block field-sizing-content max-h-[50vh] min-h-36 w-full resize-none rounded-t-lg bg-transparent px-5 py-4 text-base outline-none placeholder:text-ink-faint"
             />
-          )}
-          <div>
-            <div className="mb-3 flex items-center gap-2 text-xs font-medium text-[var(--ink-muted)]">
-              <Sparkles className="size-4 text-[var(--accent)]" />
-              Try a workload
+            <div className="flex flex-wrap items-center gap-3 px-4 pb-4">
+              <SegmentedControl label="Priority" options={PRIORITIES} value={priority} onChange={setPriority} />
+              <select
+                aria-label="Kind of task"
+                value={task}
+                onChange={(event) => setTask(event.target.value)}
+                className="h-9 rounded-sm bg-transparent px-2 text-[13px] text-ink-muted hover:bg-sunken"
+              >
+                <option value="">Detect task</option>
+                {TASK_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {taskLabel(type)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-expanded={checksOpen}
+                aria-controls="checks"
+                onClick={() => setChecksOpen(!checksOpen)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-sm px-2 text-[13px] text-ink-muted hover:bg-sunken"
+              >
+                {mode === "off" ? "Checks off" : extraChecks ? `Checks (${extraChecks} added)` : "Checks"}
+                <ChevronDown
+                  aria-hidden="true"
+                  className={cn("size-3.5 transition-transform", checksOpen && "rotate-180")}
+                />
+              </button>
+              <div className="ml-auto flex items-center gap-3">
+                <span aria-hidden="true" className="hidden md:inline">
+                  <Kbd>⌘ ↵</Kbd>
+                </span>
+                {/* Keys keep these two apart: reusing one element would let the
+                    click on Stop go on to submit the form as Ask. */}
+                {busy ? (
+                  <Button
+                    key="stop"
+                    variant="secondary"
+                    icon={<Square aria-hidden="true" className="size-3.5" />}
+                    onClick={() => controller.current?.abort()}
+                  >
+                    Stop
+                  </Button>
+                ) : (
+                  <Button key="ask" type="submit" disabled={!prompt.trim()} icon={<ArrowUp aria-hidden="true" className="size-4" />}>
+                    Ask
+                  </Button>
+                )}
+              </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {visibleWorkloads.map((workload) => (
-                <button
-                  key={workload.title}
-                  type="button"
+            {checksOpen && (
+              <div id="checks" className="space-y-5 border-t border-line px-5 py-5">
+                <SegmentedControl label="Checking" options={VERIFY_MODES} value={mode} onChange={setMode} />
+                {mode !== "off" && (
+                  <>
+                    <Field
+                      label="Tests for generated JavaScript"
+                      hint="Each assert(…) runs against the answer in a sandbox with no network or file access."
+                    >
+                      {(props) => (
+                        <textarea
+                          {...props}
+                          rows={3}
+                          spellCheck={false}
+                          value={tests}
+                          onChange={(event) => setTests(event.target.value)}
+                          placeholder={'assert(add(2, 3) === 5);'}
+                          className="field font-mono text-[13px]"
+                        />
+                      )}
+                    </Field>
+                    <div className="grid gap-5 sm:grid-cols-2">
+                      <Field label="Must mention" hint="Separate several with commas.">
+                        {(props) => (
+                          <input
+                            {...props}
+                            value={contains}
+                            onChange={(event) => setContains(event.target.value)}
+                            className="field"
+                          />
+                        )}
+                      </Field>
+                      <label className="flex items-center gap-2.5 self-center">
+                        <input
+                          type="checkbox"
+                          checked={json}
+                          onChange={(event) => setJson(event.target.checked)}
+                          className="size-4 accent-[var(--accent-fill)]"
+                        />
+                        Must be valid JSON
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </form>
+
+          {run ? (
+            <Answer run={run} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mr-1 text-[13px] text-ink-faint">Try one:</span>
+              {EXAMPLES.map((example) => (
+                <Button
+                  key={example.label}
+                  variant="secondary"
+                  size="sm"
                   onClick={() => {
-                    setPrompt(workload.prompt);
-                    setTaskHint(workload.task);
+                    setPrompt(example.prompt);
+                    setTests(example.tests ?? "");
+                    setJson(Boolean(example.json));
+                    setContains("");
+                    setChecksOpen(Boolean(example.tests || example.json));
+                    if (mode === "off") setMode("auto");
                   }}
-                  className="group rounded-[var(--radius-2)] border border-[var(--border-hairline)] bg-[var(--surface)] p-4 text-left shadow-[var(--shadow-rest)] transition-[transform,box-shadow,border-color] duration-[var(--duration-base)] hover:-translate-y-0.5 hover:border-[var(--accent-soft-strong)] hover:shadow-[var(--shadow-raised)]"
                 >
-                  <workload.icon className="size-4 text-[var(--accent)]" />
-                  <span className="mt-3 block text-sm font-medium">
-                    {workload.title}
-                  </span>
-                  <span className="mt-1 block line-clamp-2 text-xs leading-5 text-[var(--ink-muted)]">
-                    {workload.prompt}
-                  </span>
-                </button>
+                  {example.label}
+                </Button>
               ))}
             </div>
-          </div>
+          )}
+        </div>
+
+        <div className="xl:sticky xl:top-8">
+          {run?.receipt ? (
+            <ReceiptSlip data={run.receipt} className="rise">
+              {run.status === "done" && run.receipt.id && <Feedback key={run.receipt.id} id={run.receipt.id} />}
+            </ReceiptSlip>
+          ) : (
+            <div className="rounded-lg border border-dashed border-line-strong">
+              <EmptyState title={busy ? "Choosing a model" : "Your receipt prints here"}>
+                {busy
+                  ? "Comparing what each model has passed and what free allowance is left."
+                  : "Every answer comes with one: the model, the evidence behind the choice, and the checks it passed."}
+              </EmptyState>
+            </div>
+          )}
         </div>
       </div>
-      <DsCard
-        title="Streamed response"
-        subtitle={isStreaming ? "Response is streaming" : undefined}
-        headerAction={
-          response && (
-            <DsButton
-              variant="ghost"
-              size="sm"
-              onClick={copyResponse}
-              icon={
-                copied ? (
-                  <Check className="size-4 text-[var(--success)]" />
-                ) : (
-                  <Clipboard className="size-4" />
-                )
-              }
-            >
-              {copied ? "Copied" : "Copy"}
-            </DsButton>
-          )
-        }
-      >
-        <div
-          ref={responseViewportRef}
-          onScroll={(event) => {
-            const viewport = event.currentTarget;
-            followResponseRef.current =
-              viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
-          }}
-          className="max-h-[min(60vh,640px)] min-h-32 overflow-y-auto rounded-[var(--radius-1)] bg-[var(--surface-sunken)] p-4 sm:p-5"
-          aria-live="polite"
-          aria-busy={isStreaming}
-        >
-          <div className="max-w-5xl break-words font-sans text-sm text-[var(--ink)]">
-            {response ? <MarkdownResponse content={response} /> :
-              (isStreaming ? (
-                <span className="flex items-center gap-2 text-[var(--ink-muted)]">
-                  <LoaderCircle className="size-4 animate-spin" />
-                  Waiting for the first token...
-                </span>
-              ) : (
-                <span className="text-[var(--ink-faint)]">
-                  The provider response will appear here.
-                </span>
-              ))}
-            {isStreaming && response && <span className="ml-1 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-[var(--accent)]" aria-label="Response is streaming" />}
+    </Page>
+  );
+}
+
+function Answer({ run }: { run: Run }) {
+  const busy = run.status === "waiting" || run.status === "streaming";
+  const failedCheck = run.status === "done" && run.receipt?.verification?.status === "failed";
+  return (
+    <Card
+      title="Answer"
+      action={run.text && !busy ? <CopyButton text={run.text} label="Copy answer" /> : undefined}
+    >
+      <div aria-busy={busy} className="space-y-4 text-[15px] leading-relaxed">
+        {failedCheck && (
+          <Notice title="This answer did not pass its checks">
+            Every model that was tried fell short. See the receipt for what failed.
+          </Notice>
+        )}
+        {run.text ? (
+          <div className={cn(run.status === "streaming" && "[&>div>:last-child]:caret")}>
+            <Markdown text={run.text} />
           </div>
-        </div>
-      </DsCard>
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[var(--radius-2)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]"
-        >
-          <ShieldCheck className="mr-2 inline size-4" />
-          {error}
-        </div>
+        ) : (
+          busy && (
+            <p role="status" className="caret text-ink-muted">
+              {run.status === "streaming" ? "Writing" : "Working on it"}
+            </p>
+          )
+        )}
+        {run.error && (
+          <Notice tone="bad" title="No answer">
+            {run.error}
+          </Notice>
+        )}
+        {run.status === "stopped" && <p className="text-[13px] text-ink-faint">You stopped this answer.</p>}
+      </div>
+      <p className="sr-only" role="status">
+        {run.status === "done" ? "The answer is ready." : ""}
+      </p>
+    </Card>
+  );
+}
+
+function Feedback({ id }: { id: string }) {
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const rate = async (good: boolean) => {
+    setChoice(good);
+    setError(null);
+    try {
+      await api("/api/feedback", { body: { id, good } });
+    } catch (failure) {
+      setChoice(null);
+      setError(errorText(failure));
+    }
+  };
+  return (
+    <div className="flex items-center justify-between border-t border-dashed border-line-strong pt-3">
+      <span role="status" className="text-ink-muted">
+        {error ?? (choice === null ? "Was it any good?" : "Noted. This counts as evidence.")}
+      </span>
+      {choice === null && (
+        <span className="flex">
+          <IconButton label="Good answer" onClick={() => rate(true)}>
+            <ThumbsUp aria-hidden="true" className="size-4" />
+          </IconButton>
+          <IconButton label="Bad answer" onClick={() => rate(false)}>
+            <ThumbsDown aria-hidden="true" className="size-4" />
+          </IconButton>
+        </span>
       )}
     </div>
   );

@@ -1,220 +1,233 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import type { Stats } from "@/app/api/stats/route";
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { Clock, DollarSign, Gauge, RefreshCw, Zap } from "lucide-react";
-import {
-  DsCard,
-  DsEmptyState,
-  DsMetricCard,
+  Card,
+  EmptyState,
+  LoadError,
+  LoadingCards,
+  Page,
+  ProviderDot,
   SegmentedControl,
+  Stat,
+  td,
+  th,
 } from "@/components/design-system";
+import { useApi } from "@/lib/client";
+import { compact, count, duration, percent, plural } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
-interface Stats {
-  requests: number;
-  totalCost: number;
-  p50: number | null;
-  p95: number | null;
-  failoverRate: number;
-  byProvider: Array<{
-    name: string;
-    requests: number;
-    p50: number | null;
-    p95: number | null;
-  }>;
+const PERIODS = [
+  { value: "24h", label: "24 hours" },
+  { value: "7d", label: "7 days" },
+  { value: "30d", label: "30 days" },
+] as const;
+
+export default function AnalyticsPage() {
+  const [period, setPeriod] = useState<Stats["period"]>("7d");
+  const { data, error, reload, stale } = useApi<Stats>(`/api/stats?period=${period}`);
+  return (
+    <Page
+      title="Analytics"
+      description="How much you have asked, how quickly it was answered, and how often answers passed their checks."
+      action={<SegmentedControl label="Period" options={PERIODS} value={period} onChange={setPeriod} />}
+    >
+      <div className="space-y-6">
+        {error && <LoadError message={error} retry={reload} />}
+        {!data && !error && <LoadingCards />}
+        {data && (
+          <div className={cn("space-y-6 transition-opacity", stale && "opacity-60")}>
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <Stat
+                label="Requests"
+                value={compact(data.requests)}
+                note={`${plural(data.requests - data.answered, "failure")}, ${plural(data.fallbacks, "answer")} from a backup`}
+              />
+              <Stat
+                label="Answers that passed checks"
+                value={percent(data.passed, data.checked)}
+                note={data.checked ? `${count(data.passed)} of ${count(data.checked)} checked` : "nothing checked yet"}
+              />
+              <Stat
+                label="Typical time"
+                value={duration(data.p50)}
+                note={data.p95 === null ? "no answers yet" : `95% finish within ${duration(data.p95)}`}
+              />
+              <Stat label="Tokens" value={compact(data.tokens)} note="for $0.00" />
+            </div>
+            <Card title={data.period === "24h" ? "Requests by hour" : "Requests by day"}>
+              {data.requests ? (
+                <Bars key={data.period} data={data} />
+              ) : (
+                <EmptyState title="No requests in this period">They appear here as soon as you ask something.</EmptyState>
+              )}
+            </Card>
+            {data.byModel.length > 0 && <ByModel rows={data.byModel} />}
+          </div>
+        )}
+      </div>
+    </Page>
+  );
 }
 
-const emptyStats: Stats = {
-  requests: 0,
-  totalCost: 0,
-  p50: null,
-  p95: null,
-  failoverRate: 0,
-  byProvider: [],
-};
+/** Round the top of the axis up to a number whose half is whole. */
+function axisTop(value: number): number {
+  const power = 10 ** Math.floor(Math.log10(Math.max(value, 1)));
+  const step = [1, 2, 4, 6, 8, 10].find((multiple) => multiple * power >= value)!;
+  return Math.max(2, step * power);
+}
 
-export default function StatsPage() {
-  const [range, setRange] = useState("7d");
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshToken, setRefreshToken] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-
-    void fetch(`/api/stats?period=${range}`, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Analytics are unavailable.");
-        return response.json() as Promise<Stats>;
-      })
-      .then((payload) => {
-        setError(null);
-        setStats(payload);
-      })
-      .catch((reason: unknown) => {
-        if (reason instanceof DOMException && reason.name === "AbortError")
-          return;
-        setStats(emptyStats);
-        setError(
-          reason instanceof Error
-            ? reason.message
-            : "Analytics are unavailable.",
-        );
-      });
-
-    return () => controller.abort();
-  }, [range, refreshToken]);
-
-  const hasData = Boolean(stats?.requests);
-
+function Bars({ data }: { data: Stats }) {
+  const [active, setActive] = useState<number | null>(null);
+  const hourly = data.period === "24h";
+  const top = axisTop(Math.max(...data.series.map((point) => point.answered + point.failed)));
+  const anyFailed = data.series.some((point) => point.failed);
+  // Daily buckets start at midnight UTC, so they are labelled in UTC too.
+  const label = (start: number) =>
+    new Date(start).toLocaleString(
+      undefined,
+      hourly ? { hour: "numeric" } : { month: "short", day: "numeric", timeZone: "UTC" },
+    );
+  const every = Math.ceil(data.series.length / 7);
+  const point = active === null ? null : data.series[active];
   return (
-    <div className="space-y-6 p-4 sm:p-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-[var(--ink-muted)]">
-          Operational metrics from persisted routing decisions.
-        </p>
-        <div className="flex items-center gap-2">
-          <SegmentedControl
-            options={[
-              { value: "24h", label: "24h" },
-              { value: "7d", label: "7 days" },
-              { value: "30d", label: "30 days" },
-            ]}
-            value={range}
-            onChange={setRange}
-          />
-          <button
-            type="button"
-            onClick={() => setRefreshToken((value) => value + 1)}
-            aria-label="Refresh analytics"
-            className="inline-flex size-10 items-center justify-center rounded-[var(--radius-2)] border border-[var(--border-strong)] text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)]"
-          >
-            <RefreshCw className="size-4" />
-          </button>
+    <figure>
+      <figcaption className="mb-4 flex min-h-5 flex-wrap items-center gap-x-5 gap-y-1 text-xs text-ink-muted">
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-[var(--chart)]" />
+          Answered
+        </span>
+        {anyFailed && (
+          <span className="flex items-center gap-1.5">
+            <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-bad" />
+            Failed
+          </span>
+        )}
+        {point && (
+          <span className="ml-auto text-ink">
+            {label(point.start)}: {count(point.answered)} answered, {count(point.failed)} failed
+          </span>
+        )}
+      </figcaption>
+      <div aria-hidden="true" className="flex gap-3" onPointerLeave={() => setActive(null)}>
+        <div className="flex h-56 flex-col justify-between text-right font-mono text-[11px] leading-none text-ink-faint">
+          <span>{compact(top)}</span>
+          <span>{compact(top / 2)}</span>
+          <span>0</span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="relative h-56">
+            {[0, 50, 100].map((line) => (
+              <span key={line} className="absolute inset-x-0 border-t border-line" style={{ top: `${line}%` }} />
+            ))}
+            <div className="absolute inset-0 flex">
+              {data.series.map((item, index) => (
+                <div
+                  key={item.start}
+                  onPointerEnter={() => setActive(index)}
+                  onPointerDown={() => setActive(index)}
+                  className={cn("flex h-full flex-1 items-end justify-center px-[1px]", active === index && "bg-sunken")}
+                >
+                  <div className="grow-up flex h-full w-full max-w-6 flex-col justify-end gap-0.5">
+                    {item.failed > 0 && (
+                      <span
+                        className="block rounded-t-[4px] bg-bad"
+                        style={{ height: `${(item.failed / top) * 100}%`, minHeight: 2 }}
+                      />
+                    )}
+                    {item.answered > 0 && (
+                      <span
+                        className={cn("block bg-[var(--chart)]", !item.failed && "rounded-t-[4px]")}
+                        style={{ height: `${(item.answered / top) * 100}%`, minHeight: 2 }}
+                      />
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="mt-2 flex text-[11px] text-ink-faint">
+            {data.series.map((item, index) => (
+              <span key={item.start} className="relative h-4 flex-1">
+                {index % every === 0 && (
+                  <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">{label(item.start)}</span>
+                )}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
+      <details className="mt-4 text-[13px]">
+        <summary className="text-ink-muted hover:text-ink">Show as a table</summary>
+        <table className="mt-3 w-full max-w-md">
+          <thead>
+            <tr className="text-left text-xs text-ink-faint">
+              <th scope="col" className="py-1 font-medium">{hourly ? "Hour" : "Day (UTC)"}</th>
+              <th scope="col" className="py-1 text-right font-medium">Answered</th>
+              <th scope="col" className="py-1 text-right font-medium">Failed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.series.map((item) => (
+              <tr key={item.start} className="border-t border-line">
+                <td className="py-1">{label(item.start)}</td>
+                <td className="py-1 text-right font-mono text-xs">{count(item.answered)}</td>
+                <td className="py-1 text-right font-mono text-xs">{count(item.failed)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+    </figure>
+  );
+}
 
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-2)] border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]"
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setRefreshToken((value) => value + 1)}
-            className="font-medium underline underline-offset-2"
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
-      {!stats ? (
-        <DsEmptyState
-          title="Loading analytics"
-          description="Reading persisted request logs..."
-        />
-      ) : !hasData ? (
-        <DsEmptyState
-          title="No analytics yet"
-          description="Run a prompt in Playground Studio. Completed routes will appear here with latency, cost, and failover metrics."
-        />
-      ) : (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <DsMetricCard
-              label="Requests"
-              value={stats.requests}
-              subtext={`Last ${range}`}
-              icon={<Zap className="size-4 text-[var(--accent)]" />}
-            />
-            <DsMetricCard
-              label="P50 latency"
-              value={`${stats.p50 ?? "-"} ms`}
-              subtext={`P95 ${stats.p95 ?? "-"} ms`}
-              icon={<Clock className="size-4 text-[var(--groq)]" />}
-            />
-            <DsMetricCard
-              label="Total cost"
-              value={`$${stats.totalCost.toFixed(6)}`}
-              subtext="Persisted estimate"
-              icon={<DollarSign className="size-4 text-[var(--success)]" />}
-            />
-            <DsMetricCard
-              label="Failover rate"
-              value={`${(stats.failoverRate * 100).toFixed(1)}%`}
-              subtext="Fallback executions"
-              icon={<Gauge className="size-4 text-[var(--warning)]" />}
-            />
-          </div>
-
-          <div className="grid gap-6 xl:grid-cols-2">
-            <DsCard
-              title="Requests by provider"
-              subtitle="Persisted request volume"
-            >
-              <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={stats.byProvider}>
-                    <CartesianGrid
-                      stroke="var(--border-hairline)"
-                      vertical={false}
-                    />
-                    <XAxis dataKey="name" axisLine={false} tickLine={false} />
-                    <YAxis
-                      allowDecimals={false}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        background: "var(--surface)",
-                        border: "1px solid var(--border-strong)",
-                        borderRadius: 8,
-                      }}
-                    />
-                    <Bar
-                      dataKey="requests"
-                      fill="var(--accent)"
-                      radius={[6, 6, 0, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </DsCard>
-            <DsCard
-              title="Provider latency"
-              subtitle="P50 and P95 milliseconds"
-            >
-              <div className="space-y-4">
-                {stats.byProvider.map((provider) => (
-                  <div
-                    key={provider.name}
-                    className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3 last:border-0 last:pb-0"
-                  >
-                    <span className="font-medium capitalize">
-                      {provider.name}
+function ByModel({ rows }: { rows: Stats["byModel"] }) {
+  const most = Math.max(...rows.map((row) => row.requests));
+  return (
+    <Card flush title="By model" className="overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px]">
+          <thead className="border-y border-line">
+            <tr>
+              <th scope="col" className={th}>Model</th>
+              <th scope="col" className={cn(th, "w-1/4")}>Requests</th>
+              <th scope="col" className={cn(th, "text-right")}>Typical time</th>
+              <th scope="col" className={cn(th, "text-right")}>95% within</th>
+              <th scope="col" className={cn(th, "text-right")}>Passed checks</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((row) => (
+              <tr key={`${row.provider}/${row.model}`}>
+                <td className={td}>
+                  <span className="flex items-center gap-2">
+                    <ProviderDot provider={row.provider} />
+                    <span className="break-all">{row.model}</span>
+                  </span>
+                </td>
+                <td className={td}>
+                  <span className="flex items-center gap-3">
+                    <span aria-hidden="true" className="h-2 flex-1">
+                      <span
+                        className="block h-full rounded-r-[4px] bg-[var(--chart)]"
+                        style={{ width: `${(row.requests / most) * 100}%` }}
+                      />
                     </span>
-                    <span className="font-mono text-xs text-[var(--ink-muted)]">
-                      P50 {provider.p50 ?? "-"} ms / P95 {provider.p95 ?? "-"}{" "}
-                      ms
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </DsCard>
-          </div>
-        </>
-      )}
-    </div>
+                    <span className="w-10 text-right font-mono text-xs">{count(row.requests)}</span>
+                  </span>
+                </td>
+                <td className={cn(td, "text-right font-mono text-xs")}>{duration(row.p50)}</td>
+                <td className={cn(td, "text-right font-mono text-xs")}>{duration(row.p95)}</td>
+                <td className={cn(td, "text-right font-mono text-xs")}>
+                  {row.checked ? `${row.passed}/${row.checked}` : "–"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

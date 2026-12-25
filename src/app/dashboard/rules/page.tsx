@@ -1,298 +1,381 @@
 "use client";
-import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, LoaderCircle, Play, RotateCcw, Save, Sliders } from "lucide-react";
-import { PRIORITY_MODES, TASK_TYPES } from "@/lib/core/types";
+
+import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { useState, type FormEvent } from "react";
 import {
-  DsButton,
-  DsCard,
-  DsProviderBadge,
+  Button,
+  Card,
+  Chip,
+  Field,
+  IconButton,
+  LoadError,
+  LoadingCards,
+  Notice,
+  Page,
+  ProviderDot,
   SegmentedControl,
 } from "@/components/design-system";
-interface Candidate {
-  provider: "groq" | "gemini" | "openrouter";
-  model: string;
-  weight: number;
-}
-const defaults: Candidate[] = [
-  { provider: "groq", model: "openai/gpt-oss-120b", weight: 10 },
-  { provider: "gemini", model: "gemini-3.5-flash", weight: 8 },
-  { provider: "openrouter", model: "openrouter/free", weight: 2 },
-];
-export default function RulesEditorPage() {
-  const [task, setTask] = useState<string>(TASK_TYPES[0]);
-  const [priority, setPriority] = useState("quality");
-  const [candidates, setCandidates] = useState(defaults);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [simulationPrompt, setSimulationPrompt] = useState(
-    "Write a resilient TypeScript API client with retries and typed errors.",
-  );
-  const [simulation, setSimulation] = useState<{
-    classification: { taskType: string; confidence: number };
-    decision: {
-      provider: string;
-      model: string;
-      reason: string;
-      fallbacksConsidered: Array<{ provider: string; model: string; reason: string }>;
-    };
-  } | null>(null);
-  const [simulating, setSimulating] = useState(false);
-  useEffect(() => {
-    void fetch("/api/rules")
-      .then((response) => (response.ok ? response.json() : null))
-      .then(
-        (
-          payload: {
-            rules?: Array<{
-              task_type: string;
-              priority_mode: string;
-              candidates: Candidate[];
-            }>;
-          } | null,
-        ) => {
-          const rule = payload?.rules?.find(
-            (item) =>
-              item.task_type === task && item.priority_mode === priority,
-          );
-          if (rule?.candidates?.length) setCandidates(rule.candidates);
-        },
-      )
-      .catch(() => setMessage("Routing rules could not be loaded."));
-  }, [priority, task]);
-  const save = async () => {
-    setSaving(true);
-    setMessage(null);
-    try {
-      const response = await fetch("/api/rules", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskType: task,
-          priorityMode: priority,
-          candidates,
-          isActive: true,
-        }),
-      });
-      if (!response.ok) throw new Error("Save failed");
-      setDirty(false);
-      setMessage("Policy saved.");
-    } catch {
-      setMessage("Policy could not be saved.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const move = (index: number, direction: number) => {
-    const next = [...candidates];
-    const target = index + direction;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    next.forEach((item, i) => (item.weight = 10 - i * 2));
-    setCandidates(next);
-    setDirty(true);
-  };
-  const simulate = async () => {
-    setSimulating(true);
-    setMessage(null);
-    try {
-      const response = await fetch("/api/rules/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: simulationPrompt, priority }),
-      });
-      if (!response.ok) throw new Error("Simulation failed");
-      setSimulation(await response.json());
-    } catch {
-      setMessage("Policy simulation could not be completed.");
-    } finally {
-      setSimulating(false);
-    }
-  };
+import { useWorkspace } from "@/components/workspace";
+import { api, errorText, useApi } from "@/lib/client";
+import type { BenchmarkReport } from "@/lib/core/benchmark";
+import {
+  TASK_TYPES,
+  type Policy,
+  type PriorityMode,
+  type ProviderName,
+  type RoutingDecision,
+  type TaskType,
+} from "@/lib/core/types";
+import { percent, PRIORITY_LABELS, taskLabel } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const PRIORITIES = (Object.keys(PRIORITY_LABELS) as PriorityMode[]).map((value) => ({
+  value,
+  label: PRIORITY_LABELS[value],
+}));
+
+export default function PolicyPage() {
+  const { data, error, reload } = useApi<{ policies: Policy[] }>("/api/rules");
+  const [task, setTask] = useState<TaskType>("code_generation");
+  const [priority, setPriority] = useState<PriorityMode>("quality");
+  const saved = data?.policies.find((item) => item.taskType === task && item.priority === priority);
   return (
-    <div className="space-y-6 p-4 sm:p-8">
-      <DsCard
-        title="Policy matrix"
-        subtitle="Select a task and priority to inspect its ranked candidate chain."
-      >
-        <div className="flex flex-wrap gap-4">
-          <label className="text-xs text-[var(--ink-muted)]">
-            Task type
-            <select
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
-              className="mt-2 block h-10 rounded-[var(--radius-2)] border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm"
-            >
-              {TASK_TYPES.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-          </label>
-          <div>
-            <span className="block text-xs text-[var(--ink-muted)]">
-              Priority
-            </span>
-            <div className="mt-2">
-              <SegmentedControl
-                options={PRIORITY_MODES.map((item) => ({
-                  value: item,
-                  label: item[0].toUpperCase() + item.slice(1),
-                }))}
-                value={priority}
-                onChange={setPriority}
-              />
-            </div>
-          </div>
-        </div>
-      </DsCard>
-      <DsCard
-        title="Policy simulator"
-        subtitle="Preview classification and fallback behavior without spending provider quota."
-        headerAction={
-          <DsButton
-            size="sm"
-            onClick={simulate}
-            disabled={!simulationPrompt.trim()}
-            isLoading={simulating}
-            icon={simulating ? <LoaderCircle className="size-4" /> : <Play className="size-4" />}
-          >
-            Simulate
-          </DsButton>
-        }
-      >
-        <textarea
-          value={simulationPrompt}
-          onChange={(event) => setSimulationPrompt(event.target.value)}
-          className="min-h-24 w-full resize-y rounded-[var(--radius-1)] border border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-sm leading-6 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-          aria-label="Prompt to simulate"
-        />
-        {simulation && (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <div className="rounded-[var(--radius-1)] bg-[var(--surface-sunken)] p-3">
-              <span className="block text-xs text-[var(--ink-muted)]">Classification</span>
-              <span className="mt-1 block font-mono text-sm">{simulation.classification.taskType}</span>
-              <span className="mt-1 block text-xs text-[var(--ink-muted)]">
-                {Math.round(simulation.classification.confidence * 100)}% confidence
-              </span>
-            </div>
-            <div className="rounded-[var(--radius-1)] bg-[var(--accent-soft)] p-3">
-              <span className="block text-xs text-[var(--ink-muted)]">Selected route</span>
-              <span className="mt-1 block font-mono text-sm">
-                {simulation.decision.provider}/{simulation.decision.model}
-              </span>
-              <span className="mt-1 block text-xs text-[var(--ink-muted)]">No provider call made</span>
-            </div>
-            <p className="text-xs leading-5 text-[var(--ink-muted)] sm:col-span-2">
-              {simulation.decision.reason}
-            </p>
-          </div>
-        )}
-      </DsCard>
-      <DsCard
-        title={
-          <span className="flex items-center gap-2">
-            <Sliders className="size-4 text-[var(--accent)]" />
-            Candidate chain
-          </span>
-        }
-        subtitle={`${task} · ${priority}`}
-      >
-        <div className="space-y-3">
-          {candidates.map((candidate, index) => (
-            <div
-              key={candidate.provider}
-              className={`flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-2)] border p-4 ${index === 0 ? "border-[var(--accent-soft-strong)] bg-[var(--accent-soft)]" : "border-[var(--border-hairline)]"}`}
-            >
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-xs text-[var(--ink-faint)]">
-                  0{index + 1}
-                </span>
-                <DsProviderBadge provider={candidate.provider} />
-                <span className="font-mono text-xs">{candidate.model}</span>
-              </div>
-              <div className="flex items-center gap-4">
-                <span className="font-mono text-xs text-[var(--ink-muted)]">
-                  Weight {candidate.weight}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Move candidate up"
-                  disabled={!index}
-                  onClick={() => move(index, -1)}
-                  className="text-[var(--ink-muted)] disabled:opacity-30"
-                >
-                  <ArrowUp className="size-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Move candidate down"
-                  disabled={index === candidates.length - 1}
-                  onClick={() => move(index, 1)}
-                  className="text-[var(--ink-muted)] disabled:opacity-30"
-                >
-                  <ArrowDown className="size-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </DsCard>
-      <DsCard
-        title="Circuit breaker"
-        subtitle="Tune resilience thresholds for the next policy save."
-      >
-        <div className="grid gap-5 sm:grid-cols-3">
-          {[
-            ["Error threshold", "failures"],
-            ["Window", "seconds"],
-            ["Cooldown", "seconds"],
-          ].map(([label, unit]) => (
-            <label key={label} className="text-sm">
-              <span className="block text-xs text-[var(--ink-muted)]">
-                {label}
-              </span>
-              <div className="mt-2 flex items-center gap-2">
-                <input
-                  defaultValue={label === "Error threshold" ? "5" : "30"}
-                  className="h-10 w-full rounded-[var(--radius-2)] border border-[var(--border-strong)] bg-[var(--surface)] px-3 font-mono"
+    <Page
+      title="Routing policy"
+      description="Models are ranked by evidence. If you would rather decide yourself, set a fixed order for any kind of task."
+    >
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="space-y-6">
+          {error && <LoadError message={error} retry={reload} />}
+          {!data && !error && <LoadingCards count={1} />}
+          {data && (
+            <Card title="Order of models">
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {TASK_TYPES.map((type) => {
+                    const fixed = data.policies.some(
+                      (item) => item.taskType === type && item.priority === priority,
+                    );
+                    return (
+                      <button
+                        key={type}
+                        type="button"
+                        aria-pressed={task === type}
+                        onClick={() => setTask(type)}
+                        className={cn(
+                          "inline-flex h-8 items-center gap-1.5 rounded-sm border px-3 text-[13px] transition-colors",
+                          task === type
+                            ? "border-ink bg-ink text-canvas"
+                            : "border-line-strong text-ink-muted hover:bg-sunken",
+                        )}
+                      >
+                        {taskLabel(type)}
+                        {fixed && (
+                          <>
+                            <span aria-hidden="true" className="size-1.5 rounded-full bg-signal" />
+                            <span className="sr-only">(fixed order)</span>
+                          </>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <SegmentedControl label="Priority" options={PRIORITIES} value={priority} onChange={setPriority} />
+                <Editor
+                  key={`${task}:${priority}:${JSON.stringify(saved?.candidates ?? null)}`}
+                  task={task}
+                  priority={priority}
+                  saved={saved}
+                  onChanged={reload}
                 />
-                <span className="text-xs text-[var(--ink-faint)]">{unit}</span>
               </div>
-            </label>
+            </Card>
+          )}
+        </div>
+        <div className="space-y-6">
+          <Preview />
+          <Classifier />
+        </div>
+      </div>
+    </Page>
+  );
+}
+
+interface Choice {
+  provider: ProviderName;
+  model: string;
+}
+const keyOf = (choice: Choice) => `${choice.provider}/${choice.model}`;
+
+function Editor({
+  task,
+  priority,
+  saved,
+  onChanged,
+}: {
+  task: TaskType;
+  priority: PriorityMode;
+  saved: Policy | undefined;
+  onChanged: () => Promise<void>;
+}) {
+  const { overview } = useWorkspace();
+  const original = [...(saved?.candidates ?? [])]
+    .sort((a, b) => b.weight - a.weight)
+    .map(({ provider, model }) => ({ provider, model }));
+  const [order, setOrder] = useState<Choice[]>(original);
+  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const available = (overview?.providers ?? []).flatMap((provider) =>
+    provider.configured
+      ? provider.models.map((model) => ({
+          provider: provider.name,
+          model: model.id,
+          label: `${model.name} (${provider.label})`,
+        }))
+      : [],
+  );
+  const label = (choice: Choice) =>
+    available.find((item) => keyOf(item) === keyOf(choice))?.label ?? `${choice.model} (not connected)`;
+  const chosen = new Set(order.map(keyOf));
+  const changed = JSON.stringify(order) !== JSON.stringify(original);
+  const move = (from: number, to: number) => {
+    const next = [...order];
+    next.splice(to, 0, ...next.splice(from, 1));
+    setOrder(next);
+  };
+  const act = async (kind: "save" | "clear") => {
+    setBusy(kind);
+    setError(null);
+    try {
+      if (kind === "save") {
+        await api("/api/rules", {
+          method: "PUT",
+          body: {
+            taskType: task,
+            priority,
+            candidates: order.map((choice, index) => ({ ...choice, weight: 100 - index * 5 })),
+          },
+        });
+      } else {
+        await api(`/api/rules?taskType=${task}&priority=${priority}`, { method: "DELETE" });
+      }
+      await onChanged();
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+    setBusy(null);
+  };
+
+  return (
+    <div className="space-y-4">
+      {order.length ? (
+        <ol className="divide-y divide-line rounded-md border border-line">
+          {order.map((choice, index) => (
+            <li key={keyOf(choice)} className="flex items-center gap-3 py-1.5 pr-2 pl-4">
+              <span className="w-4 font-mono text-xs text-ink-faint">{index + 1}</span>
+              <ProviderDot provider={choice.provider} />
+              <span className="min-w-0 flex-1 truncate">{label(choice)}</span>
+              <span className="flex">
+                <IconButton label={`Move ${choice.model} up`} disabled={index === 0} onClick={() => move(index, index - 1)}>
+                  <ArrowUp aria-hidden="true" className="size-4" />
+                </IconButton>
+                <IconButton
+                  label={`Move ${choice.model} down`}
+                  disabled={index === order.length - 1}
+                  onClick={() => move(index, index + 1)}
+                >
+                  <ArrowDown aria-hidden="true" className="size-4" />
+                </IconButton>
+                <IconButton
+                  label={`Remove ${choice.model}`}
+                  onClick={() => setOrder(order.filter((_, position) => position !== index))}
+                >
+                  <X aria-hidden="true" className="size-4" />
+                </IconButton>
+              </span>
+            </li>
           ))}
-        </div>
-      </DsCard>
-      {dirty && (
-        <div className="sticky bottom-4 flex items-center justify-between rounded-[var(--radius-2)] border border-[var(--accent-soft-strong)] bg-[var(--surface)] p-3 shadow-[var(--shadow-floating)]">
-          <span className="text-sm font-medium">Unsaved policy changes</span>
-          <div className="flex gap-2">
-            <DsButton
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setCandidates(defaults);
-                setDirty(false);
-              }}
-              icon={<RotateCcw className="size-4" />}
-            >
-              Discard
-            </DsButton>
-            <DsButton
-              size="sm"
-              onClick={save}
-              isLoading={saving}
-              icon={<Save className="size-4" />}
-            >
-              Save
-            </DsButton>
-          </div>
-        </div>
-      )}
-      {message && (
-        <p role="status" className="text-sm text-[var(--ink-muted)]">
-          {message}
+        </ol>
+      ) : (
+        <p className="rounded-md bg-sunken px-4 py-3 text-ink-muted">
+          Ranked by evidence. Add a model below to set your own order instead.
         </p>
       )}
+      {order.length < 20 && (
+        <select
+          aria-label="Add a model"
+          value=""
+          onChange={(event) => {
+            const pick = available.find((item) => keyOf(item) === event.target.value);
+            if (pick) setOrder([...order, { provider: pick.provider, model: pick.model }]);
+          }}
+          className="field h-10 py-0"
+        >
+          <option value="">Add a model</option>
+          {available
+            .filter((item) => !chosen.has(keyOf(item)))
+            .map((item) => (
+              <option key={keyOf(item)} value={keyOf(item)}>
+                {item.label}
+              </option>
+            ))}
+        </select>
+      )}
+      {order.length > 0 && (
+        <p className="text-xs text-ink-faint">Only these models are used, from the top. The next one is tried if one fails.</p>
+      )}
+      {error && <Notice tone="bad">{error}</Notice>}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={!changed || !order.length || busy !== null} busy={busy === "save"} onClick={() => void act("save")}>
+          Save order
+        </Button>
+        {saved && (
+          <Button variant="secondary" disabled={busy !== null} busy={busy === "clear"} onClick={() => void act("clear")}>
+            Go back to evidence
+          </Button>
+        )}
+        {changed && (
+          <Button variant="ghost" disabled={busy !== null} onClick={() => setOrder(original)}>
+            Discard changes
+          </Button>
+        )}
+      </div>
     </div>
+  );
+}
+
+function Preview() {
+  const [prompt, setPrompt] = useState("");
+  const [priority, setPriority] = useState<PriorityMode>("quality");
+  const [decision, setDecision] = useState<RoutingDecision | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ decision: RoutingDecision }>("/api/rules/simulate", { body: { prompt, priority } });
+      setDecision(result.decision);
+    } catch (failure) {
+      setDecision(null);
+      setError(errorText(failure));
+    }
+    setBusy(false);
+  };
+  return (
+    <Card title="Preview a decision" description="See which model a prompt would go to. Nothing is sent and no quota is used.">
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Prompt">
+          {(props) => (
+            <textarea {...props} rows={3} required value={prompt} onChange={(event) => setPrompt(event.target.value)} className="field" />
+          )}
+        </Field>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SegmentedControl label="Priority to preview" options={PRIORITIES} value={priority} onChange={setPriority} />
+          <Button type="submit" variant="secondary" busy={busy} disabled={!prompt.trim()}>
+            Preview
+          </Button>
+        </div>
+      </form>
+      <div aria-live="polite" className="mt-5 empty:hidden">
+        {error && <Notice tone="bad">{error}</Notice>}
+        {decision && (
+          <div className="space-y-3">
+            <p className="flex flex-wrap items-center gap-2">
+              <Chip tone="signal">{taskLabel(decision.taskType)}</Chip>
+              <span className="text-ink-muted">{decision.reason}</span>
+            </p>
+            {decision.ranked.length ? (
+              <ol className="divide-y divide-line border-y border-line text-[13px]">
+                {decision.ranked.slice(0, 6).map((item, index) => (
+                  <li key={keyOf(item)} className="flex items-center gap-3 py-2">
+                    <span className="w-4 font-mono text-xs text-ink-faint">{index + 1}</span>
+                    <ProviderDot provider={item.provider} />
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <span className="text-ink-faint">
+                      {item.evidence.trials ? `passed ${item.evidence.passes} of ${item.evidence.trials}` : "untested"}
+                    </span>
+                    <span className="w-12 text-right font-mono text-xs">{item.score.toFixed(2)}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <Notice>No model can take this prompt right now.</Notice>
+            )}
+            {decision.skipped.length > 0 && (
+              <details className="text-[13px]">
+                <summary className="text-ink-muted hover:text-ink">Skipped models ({decision.skipped.length})</summary>
+                <ul className="mt-2 space-y-1 text-ink-faint">
+                  {decision.skipped.map((item) => (
+                    <li key={keyOf(item)} className="break-words">
+                      {item.model}: {item.reason}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function Classifier() {
+  const [report, setReport] = useState<BenchmarkReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setReport(await api<BenchmarkReport>("/api/eval", { method: "POST" }));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+    setBusy(false);
+  };
+  return (
+    <Card
+      title="Task detection"
+      description="Runs the built-in labelled prompts through the detector that decides what kind of task a prompt is."
+      action={
+        <Button variant="secondary" size="sm" busy={busy} onClick={run}>
+          {report ? "Run again" : "Test it"}
+        </Button>
+      }
+    >
+      {error && <Notice tone="bad">{error}</Notice>}
+      {report && (
+        <div className="space-y-4">
+          <p>
+            <span className="font-display text-[28px] font-semibold">{percent(report.correct, report.total)}</span>{" "}
+            <span className="text-ink-muted">
+              right, {report.correct} of {report.total} prompts
+            </span>
+          </p>
+          <dl className="grid gap-x-8 gap-y-1.5 text-[13px] sm:grid-cols-2">
+            {Object.entries(report.byTask).map(([task, result]) => (
+              <div key={task} className="flex justify-between gap-4">
+                <dt className="text-ink-muted">{taskLabel(task)}</dt>
+                <dd className="font-mono text-xs">
+                  {result.correct}/{result.total}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {report.confusion.length > 0 && (
+            <p className="text-xs text-ink-faint">
+              Mix-ups:{" "}
+              {report.confusion
+                .map((item) => `${taskLabel(item.expected)} read as ${taskLabel(item.actual)} (${item.count})`)
+                .join(", ")}
+            </p>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
