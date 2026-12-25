@@ -8,7 +8,7 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
-import { ensureDataDir } from "@/lib/config/runtime";
+import { ensureDataDir, isServerless } from "@/lib/config/runtime";
 
 export type Param = string | number | null;
 export type Row = Record<string, unknown>;
@@ -61,10 +61,19 @@ export async function openPostgres(connectionString: string): Promise<Db> {
   const disabled = url.searchParams.get("sslmode") === "disable";
   // pg lets sslmode in the URL override the ssl option, so take it out.
   url.searchParams.delete("sslmode");
+  // Connecting to a distant database takes over a second, so a server that
+  // stays up keeps its connections, and has one for each query on a page.
+  // Serverless copies are many and short-lived, so each takes only a few.
+  const lasting = !isServerless();
+  const max = lasting ? 8 : 3;
   const pool: Pool = new pg.Pool({
     connectionString: url.toString(),
-    max: 3,
-    idleTimeoutMillis: 10_000,
+    max,
+    idleTimeoutMillis: lasting ? 30 * 60_000 : 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 60_000,
+    // A connection lost while the computer slept would otherwise hang the page.
+    query_timeout: 15_000,
     connectionTimeoutMillis: 8_000,
     // Hosted poolers commonly use a private certificate authority. Use
     // sslmode=verify-full to check the certificate.
@@ -72,6 +81,10 @@ export async function openPostgres(connectionString: string): Promise<Db> {
   });
   // Without a listener, a dropped idle connection would crash the process.
   pool.on("error", () => undefined);
+  if (lasting) {
+    // Open them all now. A real query reports it if the database is down.
+    void Promise.allSettled(Array.from({ length: max }, () => pool.query("SELECT 1")));
+  }
   return {
     kind: "postgres",
     async query<T>(sql: string, params: Param[] = []) {

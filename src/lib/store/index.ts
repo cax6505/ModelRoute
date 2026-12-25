@@ -16,11 +16,13 @@ async function open(): Promise<Store> {
   const db = url ? await openPostgres(url) : openSqlite();
   await migrate(db);
   const store = new Store(db);
-  await store.purge().catch((error: unknown) =>
+  const cleanup = store.purge().catch((error: unknown) =>
     log.warn("Cleanup skipped", {
       error: error instanceof Error ? error.message : "Unknown",
     }),
   );
+  // Nobody should wait for this, but serverless copies may stop once they answer.
+  if (isServerless()) await cleanup;
   return store;
 }
 
