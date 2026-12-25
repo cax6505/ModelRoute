@@ -33,6 +33,12 @@ interface LogEntry {
   data?: Record<string, unknown>;
 }
 
+const LEVELS = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 } as const;
+
+/** LOG_LEVEL is debug, info, warn, error or silent. The default is info. */
+const minimumLevel = () =>
+  LEVELS[process.env.LOG_LEVEL as keyof typeof LEVELS] ?? LEVELS.info;
+
 class StructuredLogger {
   private defaultContext: LogContext;
 
@@ -65,6 +71,7 @@ class StructuredLogger {
   }
 
   private log(level: LogLevel, message: string, data?: Record<string, unknown>): void {
+    if (LEVELS[level] < minimumLevel()) return;
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
       level,
@@ -128,13 +135,3 @@ class StructuredLogger {
 
 /** Root logger instance — create child loggers for request-scoped logging */
 export const logger = new StructuredLogger({ component: 'modelroute' });
-
-/**
- * Generate a unique correlation ID for request tracing.
- * Format: mr_<timestamp_hex>_<random_hex>
- */
-export function generateCorrelationId(): string {
-  const timestamp = Date.now().toString(16);
-  const random = Math.random().toString(16).slice(2, 10);
-  return `mr_${timestamp}_${random}`;
-}
