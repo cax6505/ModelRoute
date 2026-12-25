@@ -119,13 +119,16 @@ npm run observatory -- --providers=groq --dry-run
 
 ## Host it
 
-**Your own server.** `npm run build`, then run `.next/standalone/server.js` with `.next/static` and `public` copied next to it. (The `dist/` folder is only for the `modelroute` command and does not run on its own.) Set `MODELROUTE_DASHBOARD_API_KEY`.
+A hosted copy has no sign-in, and anyone with the address can open it. Visitors can try the playground (10 requests a minute and 50 a day each, 30 a minute in total), and see the models, analytics and what has been learned. They cannot change settings, create API keys or see requests, and nothing is learned or saved from their prompts. Their requests do use your free limits.
+
+You manage it from your own computer: put the same `DATABASE_URL` in `.env.local` and run `npm run dev`. API keys you create there work on the hosted copy too.
+
+**Your own server.** `npm run build`, then run `.next/standalone/server.js` with `.next/static` and `public` copied next to it. (The `dist/` folder is only for the `modelroute` command and does not run on its own.)
 
 **Vercel.** Import the repository and set:
 
 | Variable | Why |
 | --- | --- |
-| `MODELROUTE_DASHBOARD_API_KEY` | Dashboard password, asked once per device. Use a long random value |
 | `DATABASE_URL` | A Postgres connection string. Neon and Supabase have free plans. Without it, data is lost between runs |
 | `CRON_SECRET` | Lets Vercel's scheduler start Night Shift |
 | Provider keys | The Models page cannot save keys on Vercel |

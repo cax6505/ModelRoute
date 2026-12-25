@@ -45,7 +45,7 @@ Charts are plain HTML in the page's own components. One hue (`--chart`) for amou
 ## Product surfaces
 
 - **Public:** landing page (`/`) and observatory (`/observatory`).
-- **Dashboard:** Playground, Models, Night Shift, Requests, Analytics, Routing policy, API keys. `Alt` or `⌥` with 1 to 7 opens them in that order.
+- **Dashboard:** Playground, Models, Night Shift, Requests, Analytics, Routing policy, API keys. `Alt` or `⌥` with 1 to 7 opens them in that order. There is no sign-in. Visitors to a hosted copy do not get Requests or API keys, and controls they cannot use are left out rather than disabled.
 
 Every view has real loading, empty, error and narrow-screen states. Data that comes from nowhere is never shown.
 
