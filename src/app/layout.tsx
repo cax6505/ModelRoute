@@ -25,6 +25,8 @@ const THEME_SCRIPT = `try{var t=localStorage.getItem("modelroute-theme");documen
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
+      // Lets Next.js jump to the top on a change of page instead of gliding.
+      data-scroll-behavior="smooth"
       lang="en"
       data-theme="light"
       suppressHydrationWarning

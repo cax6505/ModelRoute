@@ -48,53 +48,81 @@ const neverChanges = () => () => undefined;
 export const useBrowserValue = <T extends string | boolean>(read: () => T, fallback: T): T =>
   useSyncExternalStore(neverChanges, read, () => fallback);
 
-/** Load JSON, keep the last good copy while reloading, and ignore stale replies. */
+/** The last good copy of each path, so returning to a tab shows it at once. */
+const remembered = new Map<string, unknown>();
+const MAX_REMEMBERED = 20;
+
+function remember(path: string, data: unknown) {
+  // Put last, so the one dropped is the one not updated for longest.
+  remembered.delete(path);
+  remembered.set(path, data);
+  if (remembered.size > MAX_REMEMBERED) remembered.delete(remembered.keys().next().value!);
+}
+const recall = <T>(path: string) => (remembered.get(path) as T | undefined) ?? null;
+
+const underway = new Map<string, Promise<unknown>>();
+
+/** Pages that open together, or twice as React does in development, share one request. */
+function apiOnce<T>(path: string): Promise<T> {
+  const existing = underway.get(path) as Promise<T> | undefined;
+  if (existing) return existing;
+  const request = api<T>(path).finally(() => underway.delete(path));
+  underway.set(path, request);
+  return request;
+}
+
+/**
+ * Load JSON and ignore stale replies. The last good copy is shown while a new
+ * one is fetched, including when a page is opened again.
+ */
 export function useApi<T>(path: string) {
-  const [state, setState] = useState<{ path: string; data: T | null; error: string | null }>({
-    path,
-    data: null,
-    error: null,
-  });
+  const [state, setState] = useState<{ path: string; data: T | null; error: string | null }>(
+    () => ({ path, data: recall<T>(path), error: null }),
+  );
   const latest = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (get: (path: string) => Promise<T>) => {
     const ticket = ++latest.current;
     try {
-      const data = await api<T>(path);
-      if (ticket === latest.current) setState({ path, data, error: null });
+      const data = await get(path);
+      if (ticket === latest.current) {
+        remember(path, data);
+        setState({ path, data, error: null });
+      }
     } catch (error) {
       if (ticket === latest.current) {
-        setState((previous) => ({
-          path,
-          data: previous.path === path ? previous.data : null,
-          error: errorText(error),
-        }));
+        setState(() => ({ path, data: recall<T>(path), error: errorText(error) }));
       }
     }
   }, [path]);
 
   useEffect(() => {
     const tickets = latest;
-    void load();
+    void load(apiOnce);
     return () => {
       // Whatever is still in flight belongs to a page that has gone.
       tickets.current++;
     };
   }, [load]);
 
+  // Always a new request, since something has usually just changed.
+  const reload = useCallback(() => load(api), [load]);
   const setData = useCallback(
     (data: T) => {
       latest.current++;
+      remember(path, data);
       setState({ path, data, error: null });
     },
     [path],
   );
+  // After a change of path, a remembered copy beats the earlier path's data.
+  const known = state.path === path ? null : recall<T>(path);
   return {
-    data: state.data,
+    data: known ?? state.data,
     error: state.error,
     /** True when what is shown belongs to an earlier path. */
-    stale: state.path !== path,
-    reload: load,
+    stale: state.path !== path && !known,
+    reload,
     setData,
   };
 }

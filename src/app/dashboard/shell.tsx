@@ -80,6 +80,8 @@ export function Shell({ owner, children }: { owner: boolean; children: ReactNode
               <li key={item.href}>
                 <Link
                   href={item.href}
+                  // Fetch the whole page ahead of the click, even when it is not static.
+                  prefetch
                   aria-current={active ? "page" : undefined}
                   onClick={() => setMenuOpen(false)}
                   className={cn(
