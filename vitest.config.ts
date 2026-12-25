@@ -4,7 +4,7 @@ import path from 'path';
 export default defineConfig({
   test: {
     environment: 'node',
-    globals: true,
+    env: { LOG_LEVEL: 'silent', NODE_NO_WARNINGS: '1' },
     include: ['src/__tests__/**/*.test.ts'],
   },
   resolve: {
