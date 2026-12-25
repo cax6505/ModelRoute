@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { classifyError, dailyLimitFrom, OpenAICompatibleProvider, parseDuration } from "@/lib/providers/openai-compatible";
 import { CATALOG, isFreeModel, PROVIDERS } from "@/lib/providers/catalog";
-import { parseOpenRouterModels } from "@/lib/providers/registry";
+import { parseOpenRouterModels, ProviderRegistry } from "@/lib/providers/registry";
 import { ProviderError, type StreamChunk } from "@/lib/core/types";
+import { FakeProvider } from "../helpers/fakes";
 
 const provider = (respond: (init: RequestInit) => Response | Promise<Response>) => {
   const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) => respond(init!));
@@ -173,6 +174,44 @@ describe("OpenAICompatibleProvider", () => {
     expect(parseDuration("1.98s")).toBe(1980);
     expect(parseDuration("250ms")).toBe(250);
     expect(parseDuration("7")).toBe(7000);
+  });
+});
+
+describe("model lists", () => {
+  const setUp = () => {
+    const groq = new FakeProvider("groq", {});
+    const ids = CATALOG.filter((model) => model.provider === "groq").map(({ id }) => ({ id }));
+    const list = vi.fn(async () => ids as { id: string }[]);
+    Object.assign(groq, { listModels: list });
+    const registry = new ProviderRegistry();
+    registry.override([groq]);
+    return { registry, list, ids };
+  };
+
+  it("asks once when several callers need the list together", async () => {
+    const { registry, list, ids } = setUp();
+    const [models, retired] = await Promise.all([registry.availableModels(), registry.retiredModels()]);
+    expect(models).toHaveLength(ids.length);
+    expect(retired).toEqual([]);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps using an old list while a new one is fetched", async () => {
+    vi.useFakeTimers();
+    try {
+      const { registry, list, ids } = setUp();
+      await registry.availableModels();
+      vi.advanceTimersByTime(61 * 60_000);
+      let answer: (models: { id: string }[]) => void = () => undefined;
+      list.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      expect(await registry.availableModels()).toHaveLength(ids.length);
+      answer(ids.slice(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await registry.availableModels()).toHaveLength(ids.length - 1);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

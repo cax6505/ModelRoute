@@ -10,7 +10,7 @@ import type {
   ProviderName,
 } from "@/lib/core/types";
 import { PROVIDER_NAMES } from "@/lib/core/types";
-import { providerCredentials } from "@/lib/config/runtime";
+import { isServerless, providerCredentials } from "@/lib/config/runtime";
 import { logger } from "@/lib/logger";
 import { CATALOG, modelKey, OPENROUTER_DISCOVERED_LIMITS } from "./catalog";
 import { OpenAICompatibleProvider, type ProviderConfig } from "./openai-compatible";
@@ -102,12 +102,17 @@ export class ProviderRegistry {
     ProviderName,
     { signature: string; expiresAt: number; models: DiscoveredModel[] | null }
   >();
+  private loading = new Map<
+    ProviderName,
+    { signature: string; models: Promise<DiscoveredModel[] | null> }
+  >();
   private overrides = new Map<ProviderName, LLMProvider>();
 
   /** Replace a provider, or remove all replacements. Used by tests. */
   override(providers: LLMProvider[] | null): void {
     this.overrides = new Map((providers ?? []).map((p) => [p.name, p]));
     this.lists.clear();
+    this.loading.clear();
   }
 
   getProvider(name: ProviderName): LLMProvider | undefined {
@@ -197,6 +202,29 @@ export class ProviderRegistry {
     if (cached && cached.signature === signature && cached.expiresAt > Date.now()) {
       return cached.models;
     }
+    let current = this.loading.get(name);
+    if (current?.signature !== signature) {
+      // Callers that arrive together share one request.
+      const started = { signature, models: this.fetchModels(name, provider, signature) };
+      this.loading.set(name, started);
+      void started.models.finally(() => {
+        if (this.loading.get(name) === started) this.loading.delete(name);
+      });
+      current = started;
+    }
+    // An hour-old list is still good to show while a new one is on its way.
+    const usable = cached?.signature === signature ? cached.models : null;
+    return usable && !isServerless() ? usable : current!.models;
+  }
+
+  /** Never rejects: a failure falls back to the last list. */
+  private async fetchModels(
+    name: ProviderName,
+    provider: LLMProvider,
+    signature: string,
+  ): Promise<DiscoveredModel[] | null> {
+    const last = this.lists.get(name);
+    const previous = last?.signature === signature ? last.models : null;
     try {
       const models = await provider.listModels(AbortSignal.timeout(4_000));
       // An empty list is far more likely a hiccup than a shutdown.
@@ -215,9 +243,9 @@ export class ProviderRegistry {
       this.lists.set(name, {
         signature,
         expiresAt: Date.now() + MODEL_LIST_RETRY_MS,
-        models: cached?.models ?? null,
+        models: previous,
       });
-      return cached?.models ?? null;
+      return previous;
     }
   }
 }
