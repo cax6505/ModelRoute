@@ -61,11 +61,7 @@ if (!existsSync(server)) fail("ModelRoute is not built yet. Run: npm run local")
 
 // In a clone, use the same .env.local as `npm run dev`. Real variables win.
 const envFile = path.join(root, ".env.local");
-const password = process.env.MODELROUTE_DASHBOARD_API_KEY;
 if (existsSync(envFile)) process.loadEnvFile(envFile);
-// A password in the file is for hosting. On your own computer the dashboard
-// opens without one, unless you set it for this command.
-if (!password) delete process.env.MODELROUTE_DASHBOARD_API_KEY;
 
 const canListen = (port, host) =>
   new Promise((resolve) => {
@@ -118,7 +114,7 @@ console.log(`
 ModelRoute is running.
 
   Dashboard   ${url}/dashboard
-  API         ${url}/v1${password ? "" : "   (no key needed from this computer)"}
+  API         ${url}/v1   (no key needed from this computer)
 
 Press Ctrl+C to stop.`);
 
