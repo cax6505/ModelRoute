@@ -1,46 +1,55 @@
-import { timingSafeEqual } from "node:crypto";
-import { NextRequest } from "next/server";
+import { z } from "zod";
+import { errorResponse, HttpError, readBody } from "@/lib/api/http";
 import {
-  DASHBOARD_SESSION_COOKIE,
-  validateRequestAuth,
+  createSession,
+  isSameOrigin,
+  matchesPassword,
+  renewedSession,
+  sessionCookie,
+  sessionState,
+  withinRate,
 } from "@/lib/middleware/auth";
-import { createApiError } from "@/lib/schemas";
 
 export const dynamic = "force-dynamic";
 
-function matchesConfiguredKey(value: string): boolean {
-  const configuredKey = process.env.MODELROUTE_DASHBOARD_API_KEY;
-  if (!configuredKey) return false;
-  const expected = Buffer.from(configuredKey);
-  const actual = Buffer.from(value);
-  return (
-    expected.length === actual.length && timingSafeEqual(expected, actual)
-  );
+export async function GET(request: Request) {
+  const renewed = renewedSession(request);
+  return Response.json(sessionState(request), {
+    headers: renewed ? { "Set-Cookie": renewed } : {},
+  });
 }
 
-export async function GET(request: NextRequest) {
-  const auth = await validateRequestAuth(request);
-  return Response.json(
-    { authenticated: auth.authenticated },
-    { status: auth.authenticated ? 200 : 401 },
-  );
-}
-
-export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as {
-    key?: unknown;
-  } | null;
-  if (typeof body?.key !== "string" || !matchesConfiguredKey(body.key)) {
-    return createApiError("UNAUTHORIZED", "Invalid dashboard credential", 401);
+export async function POST(request: Request) {
+  try {
+    if (!isSameOrigin(request)) {
+      throw new HttpError(403, "forbidden", "Sign in from the dashboard itself.");
+    }
+    const { key } = await readBody(request, z.object({ key: z.string().max(500) }));
+    const address = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "direct";
+    const [perAddress, overall] = await Promise.all([
+      withinRate(`login:${address.slice(0, 64)}`, 8),
+      withinRate("login", 100),
+    ]);
+    if (!perAddress.ok || !overall.ok) {
+      throw new HttpError(429, "rate_limited", "Too many attempts. Wait a minute and try again.", {
+        "Retry-After": "60",
+      });
+    }
+    if (!matchesPassword(key)) {
+      throw new HttpError(401, "unauthorized", "That password is not right.");
+    }
+    return Response.json(
+      { authenticated: true },
+      { headers: { "Set-Cookie": sessionCookie(createSession(), request) } },
+    );
+  } catch (error) {
+    return errorResponse(error);
   }
-
-  const response = Response.json({ authenticated: true });
-  response.headers.append(
-    "Set-Cookie",
-    `${DASHBOARD_SESSION_COOKIE}=${encodeURIComponent(body.key)}; Path=/; HttpOnly; SameSite=Lax${
-      process.env.NODE_ENV === "production" ? "; Secure" : ""
-    }`,
-  );
-  return response;
 }
 
+export async function DELETE(request: Request) {
+  return Response.json(
+    { authenticated: false },
+    { headers: { "Set-Cookie": sessionCookie("", request) } },
+  );
+}

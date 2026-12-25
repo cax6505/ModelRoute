@@ -1,193 +1,223 @@
 /**
- * Auth middleware — validates API keys and Supabase sessions.
+ * Who may call what.
  *
- * API key format: mr_live_<32 hex bytes>
- * Stored as SHA-256 hash in database — the raw key is never persisted.
+ * - Dashboard and settings: a signed session cookie.
+ * - Model requests: an API key, or the dashboard session.
+ * - Local mode: no sign-in for requests made on this machine.
  *
- * SECURITY:
- * - API keys are looked up by prefix (first 8 chars) then verified by hash
- * - Revoked keys are rejected
- * - last_used_at is updated on successful auth and failures are observable
+ * API keys cannot reach settings, so a leaked key cannot create more keys.
  */
 
-import { getSupabaseAdmin, sha256 } from "@/lib/db/client";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isLocalMode } from "@/lib/config/runtime";
 import { logger } from "@/lib/logger";
-import { timingSafeEqual } from "node:crypto";
-import { createServerClient } from "@supabase/ssr";
-import type { NextRequest } from "next/server";
+import { getStore, usageKey } from "@/lib/store";
 
 const log = logger.child({ component: "auth" });
-export const DASHBOARD_SESSION_COOKIE = "modelroute_dashboard_session";
+export const SESSION_COOKIE = "modelroute_session";
+const DAY_MS = 86_400_000;
+const SESSION_MS = 90 * DAY_MS;
+const MINUTE_MS = 60_000;
 
-export interface AuthResult {
+export type AuthResult =
+  | { ok: true; method: "local" | "session" | "key"; keyId: string | null; rpm: number | null }
+  | { ok: false; status: 401 | 403 | 503; error: string };
+
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function safeEqual(a: string, b: string): boolean {
+  // Hash first so the comparison does not reveal the length.
+  return timingSafeEqual(
+    createHash("sha256").update(a).digest(),
+    createHash("sha256").update(b).digest(),
+  );
+}
+
+// ─── Sessions ────────────────────────────────────────────────
+
+const sign = (payload: string, secret: string) =>
+  createHmac("sha256", `modelroute-session:${secret}`).update(payload).digest("hex");
+
+export function createSession(now = Date.now()): string {
+  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY ?? "";
+  const payload = `${now + SESSION_MS}.${randomBytes(8).toString("hex")}`;
+  return `${payload}.${sign(payload, secret)}`;
+}
+
+export function isSessionValid(token: string | undefined, now = Date.now()): boolean {
+  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY;
+  if (!secret || !token) return false;
+  const split = token.lastIndexOf(".");
+  if (split < 0) return false;
+  const payload = token.slice(0, split);
+  if (!safeEqual(sign(payload, secret), token.slice(split + 1))) return false;
+  return Number(payload.split(".")[0]) > now;
+}
+
+/** A fresh cookie when the current one is over a day old, so use keeps you signed in. */
+export function renewedSession(request: Request, now = Date.now()): string | null {
+  const token = readCookie(request, SESSION_COOKIE);
+  if (!isSessionValid(token, now)) return null;
+  const issuedAt = Number(token!.split(".")[0]) - SESSION_MS;
+  return now - issuedAt > DAY_MS ? sessionCookie(createSession(now), request) : null;
+}
+
+export const matchesPassword = (value: string) => {
+  const secret = process.env.MODELROUTE_DASHBOARD_API_KEY;
+  return Boolean(secret) && safeEqual(value, secret!);
+};
+
+export function sessionCookie(value: string, request: Request): string {
+  const secure =
+    new URL(request.url).protocol === "https:" ||
+    request.headers.get("x-forwarded-proto") === "https";
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${
+    value ? SESSION_MS / 1000 : 0
+  }${secure ? "; Secure" : ""}`;
+}
+
+function readCookie(request: Request, name: string): string | undefined {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return undefined;
+}
+
+// ─── Request origin ──────────────────────────────────────────
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function hostName(host: string | null): string {
+  try {
+    return new URL(`http://${host}`).hostname;
+  } catch {
+    return "";
+  }
+}
+
+/** Blocks other websites from using a visitor's session or local server. */
+export function isSameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return request.headers.get("sec-fetch-site") !== "cross-site";
+  try {
+    return new URL(origin).host === request.headers.get("host");
+  } catch {
+    return false;
+  }
+}
+
+const isLoopback = (address: string) => /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/.test(address.trim());
+
+/** Made on this computer, and not passed on by a proxy or tunnel. */
+function isLocalRequest(request: Request): boolean {
+  const { headers } = request;
+  const from = headers.get("x-forwarded-for");
+  const forwardedHost = headers.get("x-forwarded-host");
+  return (
+    LOCAL_HOSTS.has(hostName(headers.get("host"))) &&
+    (!forwardedHost || LOCAL_HOSTS.has(hostName(forwardedHost))) &&
+    (!from || from.split(",").every(isLoopback)) &&
+    !headers.has("forwarded") &&
+    isSameOrigin(request)
+  );
+}
+
+// ─── Guards ──────────────────────────────────────────────────
+
+/** For the dashboard and every setting. */
+export function authorizeOwner(request: Request): AuthResult {
+  if (isLocalMode() && isLocalRequest(request)) {
+    return { ok: true, method: "local", keyId: null, rpm: null };
+  }
+  if (!process.env.MODELROUTE_DASHBOARD_API_KEY) {
+    if (isLocalMode()) {
+      return { ok: false, status: 403, error: "This server only accepts requests from this computer." };
+    }
+    return {
+      ok: false,
+      status: 503,
+      error: "Set MODELROUTE_DASHBOARD_API_KEY to a long random value to open the dashboard.",
+    };
+  }
+  if (isSessionValid(readCookie(request, SESSION_COOKIE)) && isSameOrigin(request)) {
+    return { ok: true, method: "session", keyId: null, rpm: null };
+  }
+  return { ok: false, status: 401, error: "Sign in to the dashboard first." };
+}
+
+export interface SessionState {
   authenticated: boolean;
-  authMethod?: "dashboard" | "api-key" | "supabase";
-  userId?: string;
-  keyId?: string;
-  rateLimitRpm?: number;
-  error?: string;
+  /** Opened on this computer, so there is nothing to sign out of. */
+  local: boolean;
+  /** Why signing in is impossible, when it is. */
+  problem: string | null;
 }
 
-/** Resolve either a bearer API key or a Supabase browser session. */
-export async function validateRequestAuth(
-  request: NextRequest,
-): Promise<AuthResult> {
-  if (isDashboardSessionValid(request)) {
-    return { authenticated: true, authMethod: "dashboard" };
-  }
-
-  const apiKeyAuth = await validateApiKey(request.headers.get("authorization"));
-  if (apiKeyAuth.authenticated) return apiKeyAuth;
-
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !anonKey || !request.cookies.getAll().length) return apiKeyAuth;
-
-  try {
-    const supabase = createServerClient(url, anonKey, {
-      cookies: {
-        getAll: () => request.cookies.getAll(),
-        setAll: () => undefined,
-      },
-    });
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) return apiKeyAuth;
-    return { authenticated: true, authMethod: "supabase", userId: data.user.id };
-  } catch (error) {
-    log.warn("Supabase session lookup failed", {
-      error: error instanceof Error ? error.message : "Unknown",
-    });
-    return apiKeyAuth;
-  }
-
-  function isDashboardSessionValid(request: NextRequest): boolean {
-    const configuredKey = process.env.MODELROUTE_DASHBOARD_API_KEY;
-    const sessionKey = request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value;
-    if (!configuredKey || !sessionKey) return false;
-
-    const expected = Buffer.from(configuredKey);
-    const actual = Buffer.from(sessionKey);
-    return (
-      expected.length === actual.length && timingSafeEqual(expected, actual)
-    );
-  }
+export function sessionState(request: Request): SessionState {
+  const auth = authorizeOwner(request);
+  return {
+    authenticated: auth.ok,
+    local: auth.ok && auth.method === "local",
+    // A missing password is a setup problem, not a wrong one.
+    problem: !auth.ok && auth.status !== 401 ? auth.error : null,
+  };
 }
 
-/**
- * Validate an API key from the Authorization header.
- * Returns the authenticated user ID if valid.
- */
-export async function validateApiKey(
-  authHeader: string | null,
-): Promise<AuthResult> {
-  if (!authHeader) {
-    return { authenticated: false, error: "Missing Authorization header" };
-  }
+/** For model requests. */
+export async function authorizeCaller(request: Request): Promise<AuthResult> {
+  const header = request.headers.get("authorization");
+  const owner = authorizeOwner(request);
+  if (owner.ok) return owner;
 
-  // Extract Bearer token
-  const match = authHeader.match(/^Bearer\s+(mr_live_[a-f0-9]+)$/i);
-  if (!match) {
+  const key = header?.match(/^Bearer\s+(mr_live_[a-f0-9]{64})$/i)?.[1];
+  if (!key) {
     return {
-      authenticated: false,
-      error: "Invalid API key format. Expected: Bearer mr_live_<key>",
+      ok: false,
+      status: owner.status === 403 ? 403 : 401,
+      error: header
+        ? "That is not a ModelRoute API key. Keys start with mr_live_."
+        : "Add an Authorization header: Bearer mr_live_…",
     };
   }
-
-  const rawKey = match[1];
-  const keyPrefix = rawKey.substring(0, 16); // "mr_live_" + 8 hex chars
-
   try {
-    // Hash the key for comparison
-    const keyHash = await sha256(rawKey);
-
-    // Look up by prefix (fast index lookup) then verify hash
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from("api_keys")
-      .select("id, user_id, key_hash, rate_limit_rpm, is_revoked")
-      .eq("key_prefix", keyPrefix)
-      .limit(10);
-
-    if (error) {
-      log.error("API key lookup failed", { error: error.message });
-      return { authenticated: false, error: "Authentication service error" };
+    const store = await getStore();
+    const record = await store.findKey(hash(key));
+    if (!record) return { ok: false, status: 401, error: "Unknown API key." };
+    if (record.revoked) {
+      return { ok: false, status: 401, error: "This API key was revoked." };
     }
-
-    if (!data || data.length === 0) {
-      return { authenticated: false, error: "Invalid API key" };
+    if (!record.lastUsedAt || Date.now() - record.lastUsedAt > MINUTE_MS) {
+      await store.touchKey(record.id);
     }
-
-    // Find the matching key by hash
-    const matchingKey = data.find((k) => {
-      const expected = Buffer.from(k.key_hash, "hex");
-      const actual = Buffer.from(keyHash, "hex");
-      return (
-        expected.length === actual.length && timingSafeEqual(expected, actual)
-      );
-    });
-    if (!matchingKey) {
-      return { authenticated: false, error: "Invalid API key" };
-    }
-
-    if (matchingKey.is_revoked) {
-      return { authenticated: false, error: "API key has been revoked" };
-    }
-
-    void Promise.resolve(
-      supabase
-        .from("api_keys")
-        .update({ last_used_at: new Date().toISOString() })
-        .eq("id", matchingKey.id),
-    )
-      .then(({ error: usageError }) => {
-        if (usageError) {
-          log.warn("API key usage update failed", {
-            keyId: matchingKey.id,
-            error: usageError.message,
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        log.warn("API key usage update failed", {
-          keyId: matchingKey.id,
-          error: error instanceof Error ? error.message : "Unknown",
-        });
-      });
-
-    return {
-      authenticated: true,
-      authMethod: "api-key",
-      userId: matchingKey.user_id,
-      keyId: matchingKey.id,
-      rateLimitRpm: matchingKey.rate_limit_rpm,
-    };
+    return { ok: true, method: "key", keyId: record.id, rpm: record.rateLimitRpm };
   } catch (error) {
-    log.error("API key validation error", {
+    log.error("Key lookup failed", {
       error: error instanceof Error ? error.message : "Unknown",
     });
-    return { authenticated: false, error: "Authentication service error" };
+    return { ok: false, status: 503, error: "The database is unavailable." };
   }
 }
 
-/**
- * Generate a new API key.
- * Returns the raw key (show to user once) and the hash (store in DB).
- */
-export async function generateApiKey(): Promise<{
-  rawKey: string;
-  keyHash: string;
-  keyPrefix: string;
-}> {
-  // Generate 32 random bytes as hex
-  const randomBytes = new Uint8Array(32);
-  crypto.getRandomValues(randomBytes);
-  const hex = Array.from(randomBytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+/** Count one hit and report whether it is within the limit for this minute. */
+export async function withinRate(
+  bucket: string,
+  limit: number,
+): Promise<{ ok: boolean; remaining: number; retryAfterMs: number }> {
+  const now = Date.now();
+  const windowStart = Math.floor(now / MINUTE_MS) * MINUTE_MS;
+  const name = `${bucket}|minute`;
+  const store = await getStore();
+  const totals = await store.addUsage([{ bucket: name, windowStart, requests: 1 }]);
+  const used = totals.get(usageKey(name, windowStart))?.requests ?? 1;
+  return {
+    ok: used <= limit,
+    remaining: Math.max(0, limit - used),
+    retryAfterMs: windowStart + MINUTE_MS - now,
+  };
+}
 
-  const rawKey = `mr_live_${hex}`;
-  const keyPrefix = rawKey.substring(0, 16);
-  const keyHash = await sha256(rawKey);
-
-  return { rawKey, keyHash, keyPrefix };
+export function generateApiKey() {
+  const rawKey = `mr_live_${randomBytes(32).toString("hex")}`;
+  return { rawKey, keyHash: hash(rawKey), keyPrefix: rawKey.slice(0, 16) };
 }
