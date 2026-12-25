@@ -1,80 +1,30 @@
-import { NextRequest } from "next/server";
-import { validateRequestAuth } from "@/lib/middleware/auth";
-import { createApiError, UpdateRoutingRuleSchema } from "@/lib/schemas";
-import { getSupabaseAdmin } from "@/lib/db/client";
+import { HttpError, ownerRoute, readBody } from "@/lib/api/http";
+import { isFreeModel } from "@/lib/providers/catalog";
+import { PolicySchema } from "@/lib/schemas";
+import { getStore } from "@/lib/store";
 
-export const dynamic = "force-dynamic";
+export const GET = ownerRoute(async () =>
+  Response.json({ policies: await (await getStore()).listPolicies() }),
+);
 
-async function authorize(request: NextRequest) {
-  const auth = await validateRequestAuth(request);
-  if (!auth.authenticated && process.env.NODE_ENV === "production") return null;
-  return auth.userId ?? null;
-}
-
-export async function GET(request: NextRequest) {
-  const userId = await authorize(request);
-  if (!userId) return createApiError("UNAUTHORIZED", "Invalid API key", 401);
-  try {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from("routing_rules")
-      .select(
-        "id, user_id, task_type, priority_mode, candidates, is_active, updated_at",
-      )
-      .or(userId ? `user_id.is.null,user_id.eq.${userId}` : "user_id.is.null")
-      .order("task_type")
-      .order("priority_mode");
-    if (error)
-      return createApiError(
-        "DATABASE_ERROR",
-        "Failed to load routing rules",
-        500,
-      );
-    return Response.json({ rules: data ?? [] });
-  } catch {
-    return Response.json({ rules: [] });
-  }
-}
-
-export async function PUT(request: NextRequest) {
-  const userId = await authorize(request);
-  if (!userId)
-    return createApiError(
-      "UNAUTHORIZED",
-      "A user API key is required to save routing rules",
-      401,
-    );
-  const parsed = UpdateRoutingRuleSchema.safeParse(
-    await request.json().catch(() => null),
+export const PUT = ownerRoute(async (request) => {
+  const policy = await readBody(request, PolicySchema);
+  const paid = policy.candidates.find(
+    (candidate) => !isFreeModel(candidate.provider, candidate.model),
   );
-  if (!parsed.success)
-    return createApiError("VALIDATION_ERROR", "Invalid routing rule", 400, {
-      issues: parsed.error.issues,
-    });
-  try {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from("routing_rules")
-      .upsert(
-        {
-          ...parsed.data,
-          user_id: userId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,task_type,priority_mode" },
-      )
-      .select(
-        "id, user_id, task_type, priority_mode, candidates, is_active, updated_at",
-      )
-      .single();
-    if (error)
-      return createApiError(
-        "DATABASE_ERROR",
-        "Failed to save routing rule",
-        500,
-      );
-    return Response.json({ rule: data });
-  } catch {
-    return createApiError("INTERNAL_ERROR", "Failed to save routing rule", 500);
+  if (paid) {
+    throw new HttpError(400, "not_free", `${paid.provider}/${paid.model} is not on the free list.`);
   }
-}
+  await (await getStore()).savePolicy(policy);
+  return Response.json({ policy });
+});
+
+/** Go back to ranking by evidence. */
+export const DELETE = ownerRoute(async (request) => {
+  const query = new URL(request.url).searchParams;
+  await (await getStore()).deletePolicy(
+    query.get("taskType") ?? "",
+    query.get("priority") ?? "",
+  );
+  return Response.json({ deleted: true });
+});

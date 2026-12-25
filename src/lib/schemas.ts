@@ -1,152 +1,157 @@
 import { z } from "zod";
-import { TASK_TYPES, PRIORITY_MODES, PROVIDER_NAMES } from "@/lib/core/types";
+import { PRIORITY_MODES, PROVIDER_NAMES, TASK_TYPES } from "@/lib/core/types";
+
+/** Validation for everything that crosses the API boundary. */
+
+/** A literal with its own message, which z.literal ignores in Zod 3. */
+const only = <T extends string | number>(value: T, message: string) =>
+  z.literal(value, { errorMap: () => ({ message }) });
+
+const TestCode = z.string().min(1).max(20_000);
+
+export const VerifySchema = z
+  .object({
+    mode: z.enum(["auto", "strict", "off"]).default("auto"),
+    tests: TestCode.optional(),
+    json: z.boolean().optional(),
+    jsonSchema: z.record(z.unknown()).optional(),
+    contains: z.array(z.string().min(1).max(500)).max(20).optional(),
+  })
+  .strict();
 
 /**
- * Zod schemas for all external input/output boundaries.
- * Every API request body is validated against these schemas
- * before reaching business logic.
+ * Other part types, such as files, are refused because some providers charge
+ * to process them even when the model itself is free.
  */
-
-// ─── API Route Request ───────────────────────────────────────
-
-export const RouteRequestSchema = z.object({
-  prompt: z
-    .string()
-    .min(1, "Prompt cannot be empty")
-    .max(100_000, "Prompt exceeds maximum length"),
-  taskHint: z.enum(TASK_TYPES).optional(),
-  priority: z.enum(PRIORITY_MODES).optional().default("quality"),
-  stream: z.boolean().optional().default(false),
-  idempotencyKey: z.string().uuid().optional(),
-});
-
-export type RouteRequest = z.infer<typeof RouteRequestSchema>;
-
-// ─── API Route Response ──────────────────────────────────────
-
-export const RoutingDecisionResponseSchema = z.object({
-  taskType: z.enum(TASK_TYPES),
-  classifierMode: z.enum(["rules", "llm", "hybrid"] as const),
-  classifierConfidence: z.number().min(0).max(1),
-  provider: z.enum(PROVIDER_NAMES),
-  model: z.string(),
-  reason: z.string(),
-  fallbacksConsidered: z.array(
-    z.object({
-      provider: z.enum(PROVIDER_NAMES),
-      model: z.string(),
-      reason: z.string(),
+const ContentPartSchema = z
+  .object({
+    type: z.enum(["text", "image_url", "input_audio"], {
+      message: "Only text, image_url and input_audio parts are supported",
     }),
-  ),
-  latencyMs: z.number(),
-  inputTokens: z.number(),
-  outputTokens: z.number(),
-  estimatedCostUsd: z.number(),
-  executionStatus: z.enum(["success", "fallback"]).optional(),
+  })
+  .passthrough();
+
+/** Providers' own tools, such as web search, can cost money. */
+const ToolSchema = z.object({
+  type: only("function", "Only function tools are supported, because providers can charge for their own tools"),
+  function: z.object({ name: z.string().min(1) }).passthrough(),
 });
 
-export const RouteResponseSchema = z.object({
-  content: z.string(),
-  routingDecision: RoutingDecisionResponseSchema,
+const ToolCallSchema = z
+  .object({
+    id: z.string().optional(),
+    type: z.string().optional(),
+    function: z
+      .object({ name: z.string().optional(), arguments: z.string().optional() })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const MessageSchema = z.object({
+  role: z.enum(["system", "developer", "user", "assistant", "tool"]),
+  content: z.union([z.string(), z.array(ContentPartSchema)]).nullish(),
+  name: z.string().optional(),
+  tool_calls: z.array(ToolCallSchema).optional(),
+  tool_call_id: z.string().optional(),
 });
 
-export type RouteResponse = z.infer<typeof RouteResponseSchema>;
+const Messages = z
+  .array(MessageSchema)
+  .min(1)
+  .refine(
+    (messages) =>
+      messages.some((message) => message.role === "user" || message.role === "tool"),
+    "At least one user message is required",
+  );
 
-// ─── API Key Management ─────────────────────────────────────
+const IdempotencyKey = z.string().min(8).max(200);
+
+/** POST /api/route */
+export const RouteRequestSchema = z
+  .object({
+    prompt: z.string().min(1, "Prompt cannot be empty").optional(),
+    messages: Messages.optional(),
+    taskHint: z.enum(TASK_TYPES).optional(),
+    priority: z.enum(PRIORITY_MODES).default("quality"),
+    stream: z.boolean().default(false),
+    verify: VerifySchema.optional(),
+    maxTokens: z.number().int().positive().max(65_536).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    idempotencyKey: IdempotencyKey.optional(),
+  })
+  .refine((body) => Boolean(body.prompt) !== Boolean(body.messages), {
+    message: "Send either prompt or messages",
+    path: ["prompt"],
+  });
+
+/** POST /v1/chat/completions. Unknown OpenAI fields are ignored. */
+export const ChatCompletionSchema = z.object({
+  model: z.string().max(200).default("auto"),
+  messages: Messages,
+  stream: z.boolean().nullish(),
+  stream_options: z.object({ include_usage: z.boolean().optional() }).passthrough().nullish(),
+  max_tokens: z.number().int().positive().nullish(),
+  max_completion_tokens: z.number().int().positive().nullish(),
+  temperature: z.number().min(0).max(2).nullish(),
+  top_p: z.number().min(0).max(1).nullish(),
+  stop: z.union([z.string(), z.array(z.string()).max(4)]).nullish(),
+  seed: z.number().int().nullish(),
+  n: only(1, "Only n=1 is supported").nullish(),
+  tools: z.array(ToolSchema).max(128).nullish(),
+  tool_choice: z.unknown(),
+  response_format: z
+    .object({
+      type: z.enum(["text", "json_object", "json_schema"]),
+      json_schema: z
+        .object({
+          name: z.string().optional(),
+          schema: z.unknown(),
+          strict: z.boolean().nullish(),
+        })
+        .passthrough()
+        .optional(),
+    })
+    .nullish(),
+  // ModelRoute extensions
+  priority: z.enum(PRIORITY_MODES).optional(),
+  verify: VerifySchema.optional(),
+  idempotency_key: IdempotencyKey.optional(),
+});
 
 export const CreateApiKeySchema = z.object({
-  name: z.string().min(1, "Key name is required").max(100, "Key name too long"),
-  rateLimitRpm: z.number().int().positive().max(1000).optional().default(60),
+  name: z.string().trim().min(1, "Give the key a name").max(100),
+  rateLimitRpm: z.number().int().positive().max(1000).default(60),
 });
 
-export type CreateApiKeyRequest = z.infer<typeof CreateApiKeySchema>;
-
-// ─── Routing Rules ───────────────────────────────────────────
-
-export const RoutingCandidateSchema = z.object({
-  provider: z.enum(PROVIDER_NAMES),
-  model: z.string().min(1),
-  weight: z.number().min(0).max(100).default(1),
-});
-
-export const UpdateRoutingRuleSchema = z.object({
+export const PolicySchema = z.object({
   taskType: z.enum(TASK_TYPES),
-  priorityMode: z.enum(PRIORITY_MODES),
-  candidates: z.array(RoutingCandidateSchema).min(1),
-  isActive: z.boolean().optional().default(true),
+  priority: z.enum(PRIORITY_MODES),
+  candidates: z
+    .array(
+      z.object({
+        provider: z.enum(PROVIDER_NAMES),
+        model: z.string().min(1).max(200),
+        weight: z.number().min(0).max(100),
+      }),
+    )
+    .min(1)
+    .max(20),
 });
 
-export type UpdateRoutingRuleRequest = z.infer<typeof UpdateRoutingRuleSchema>;
-
-// ─── Eval ────────────────────────────────────────────────────
-
-export const StartEvalSchema = z.object({
-  name: z.string().min(1).max(200),
-  useJudge: z.boolean().optional().default(false),
+export const SimulationSchema = z.object({
+  prompt: z.string().min(1).max(100_000),
+  priority: z.enum(PRIORITY_MODES).default("quality"),
 });
 
-export type StartEvalRequest = z.infer<typeof StartEvalSchema>;
-
-export const ScoreEvalResultSchema = z.object({
-  benchmarkId: z.string().uuid(),
-  qualityScore: z.number().int().min(1).max(5),
+export const SaveKeysSchema = z.object({
+  provider: z.enum(PROVIDER_NAMES),
+  /** null removes the saved key. */
+  values: z.record(z.string().trim().max(500)).nullable(),
 });
 
-export type ScoreEvalResultRequest = z.infer<typeof ScoreEvalResultSchema>;
+export const FeedbackSchema = z.object({ id: z.string().uuid(), good: z.boolean() });
 
-// ─── History Query ───────────────────────────────────────────
-
-export const HistoryQuerySchema = z.object({
-  page: z.coerce.number().int().positive().default(1),
-  pageSize: z.coerce.number().int().positive().max(100).default(20),
-  taskType: z.enum(TASK_TYPES).optional(),
-  provider: z.enum(PROVIDER_NAMES).optional(),
-  status: z.enum(["success", "error", "fallback"] as const).optional(),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
-  sortBy: z
-    .enum(["created_at", "latency_ms", "estimated_cost_usd"] as const)
-    .optional()
-    .default("created_at"),
-  sortOrder: z
-    .enum(["asc", "desc"] as const)
-    .optional()
-    .default("desc"),
+export const NightShiftActionSchema = z.object({
+  action: z.enum(["enable", "disable", "run", "forget-prompts", "reset-evidence"]),
 });
-
-export type HistoryQuery = z.infer<typeof HistoryQuerySchema>;
-
-// ─── Stats Query ─────────────────────────────────────────────
-
-export const StatsQuerySchema = z.object({
-  period: z
-    .enum(["24h", "7d", "30d", "all"] as const)
-    .optional()
-    .default("7d"),
-});
-
-export type StatsQuery = z.infer<typeof StatsQuerySchema>;
-
-// ─── Helper: Structured API Error ────────────────────────────
-
-export const ApiErrorSchema = z.object({
-  error: z.string(),
-  code: z.string(),
-  details: z.record(z.unknown()).optional(),
-});
-
-export type ApiError = z.infer<typeof ApiErrorSchema>;
-
-/**
- * Create a standardized API error response.
- * SECURITY: Never include raw prompts, API keys, or stack traces.
- */
-export function createApiError(
-  code: string,
-  message: string,
-  status: number,
-  details?: Record<string, unknown>,
-): Response {
-  const body: ApiError = { error: message, code, details };
-  return Response.json(body, { status });
-}

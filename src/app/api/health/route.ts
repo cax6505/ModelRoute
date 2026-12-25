@@ -1,23 +1,13 @@
-import { circuitBreaker } from '@/lib/core/circuit-breaker';
-import { providerRegistry } from '@/lib/providers/registry';
+import { getStore } from "@/lib/store";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
+/** Public liveness check. Reveals nothing about providers or keys. */
 export async function GET() {
-  const providers = await Promise.all(
-    providerRegistry.getAvailableProviders().map(async (provider) => {
-      const health = await provider.healthCheck();
-      const circuit = circuitBreaker.getStatus(provider.name);
-      return {
-        name: provider.name,
-        available: health.available,
-        latencyMs: health.latencyMs ?? null,
-        errorMessage: health.available ? null : health.errorMessage ?? 'Unavailable',
-        circuitState: circuit.state,
-        failureCount: circuit.failureCount,
-      };
-    }),
-  );
-
-  return Response.json({ providers, generatedAt: new Date().toISOString() });
+  try {
+    await getStore();
+    return Response.json({ ok: true });
+  } catch {
+    return Response.json({ ok: false, error: "The database is unavailable." }, { status: 503 });
+  }
 }

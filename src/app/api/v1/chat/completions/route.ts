@@ -1,181 +1,210 @@
-import { NextRequest } from "next/server";
-import { POST as routePrompt } from "@/app/api/route/route";
-import { createApiError } from "@/lib/schemas";
-import { z } from "zod";
+/**
+ * POST /v1/chat/completions: works with any OpenAI client. Supports tools,
+ * structured outputs, streaming and multi-turn chats.
+ *
+ * model: "auto" (or "auto:fast", "auto:quality", "auto:cheap"), or an exact
+ * "provider/model" from GET /v1/models. Any other name is treated as "auto"
+ * so clients with a fixed model name still work.
+ */
 
-export const dynamic = "force-dynamic";
+import { fullReceipt } from "@/lib/api/receipt";
+import {
+  checkPromptLength,
+  HttpError,
+  once,
+  openAIErrorResponse,
+  readBody,
+  requireCaller,
+  sseResponse,
+} from "@/lib/api/http";
+import {
+  complete,
+  GatewayError,
+  stream,
+  type GatewayInput,
+  type GatewayStream,
+} from "@/lib/core/gateway";
+import {
+  PRIORITY_MODES,
+  PROVIDER_NAMES,
+  type Message,
+  type PriorityMode,
+  type ToolCall,
+} from "@/lib/core/types";
+import { isFreeModel } from "@/lib/providers/catalog";
+import { ChatCompletionSchema } from "@/lib/schemas";
 
-const ChatCompletionSchema = z.object({
-  model: z.string().optional(),
-  messages: z
-    .array(
-      z.object({
-        role: z.enum(["system", "user", "assistant"]),
-        content: z.string().min(1),
-      }),
-    )
-    .min(1),
-  stream: z.boolean().optional().default(false),
-  priority: z.enum(["fast", "quality", "cheap"]).optional().default("quality"),
-  idempotency_key: z.string().uuid().optional(),
-});
+export const maxDuration = 60;
 
-export async function POST(request: NextRequest) {
-  const parsed = ChatCompletionSchema.safeParse(
-    await request.json().catch(() => null),
-  );
-  if (!parsed.success) {
-    return createApiError(
-      "VALIDATION_ERROR",
-      "Invalid chat completion request",
-      400,
-      {
-        issues: parsed.error.issues,
-      },
+function readModel(model: string): { pinned?: string; priority?: PriorityMode } {
+  const mode = model.match(/^auto:(\w+)$/)?.[1];
+  if (mode && (PRIORITY_MODES as readonly string[]).includes(mode)) {
+    return { priority: mode as PriorityMode };
+  }
+  const slash = model.indexOf("/");
+  const provider = PROVIDER_NAMES.find((name) => name === model.slice(0, slash));
+  // "openrouter/free" names both the model and its provider.
+  if (model === "openrouter/free") return { pinned: "openrouter/openrouter/free" };
+  if (!provider) return {};
+  if (!isFreeModel(provider, model.slice(slash + 1))) {
+    throw new HttpError(
+      404,
+      "model_not_found",
+      `${model} is not on the free list. GET /v1/models lists what you can use.`,
     );
   }
+  return { pinned: model };
+}
 
-  const prompt = parsed.data.messages
-    .map((message) => `${message.role}: ${message.content}`)
-    .join("\n\n");
-  const headers = new Headers(request.headers);
-  headers.set("content-type", "application/json");
-  const upstreamRequest = new NextRequest(new URL("/api/route", request.url), {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      prompt,
-      priority: parsed.data.priority,
-      stream: false,
-      idempotencyKey: parsed.data.idempotency_key,
-    }),
-  });
-  const upstream = await routePrompt(upstreamRequest);
+export async function POST(request: Request) {
+  try {
+    const { auth, headers } = await requireCaller(request);
+    const body = await readBody(request, ChatCompletionSchema);
+    const { pinned, priority } = readModel(body.model);
+    const input: GatewayInput = {
+      messages: body.messages.map((message) => ({
+        ...message,
+        content: message.content ?? null,
+      })) as Message[],
+      priority: body.priority ?? priority ?? "quality",
+      pinned,
+      verify: body.verify,
+      maxTokens: body.max_completion_tokens ?? body.max_tokens ?? undefined,
+      temperature: body.temperature ?? undefined,
+      topP: body.top_p ?? undefined,
+      stop: body.stop ?? undefined,
+      seed: body.seed ?? undefined,
+      tools: body.tools ?? undefined,
+      toolChoice: body.tool_choice ?? undefined,
+      responseFormat: body.response_format ?? undefined,
+      keyId: auth.keyId,
+      signal: request.signal,
+    };
+    checkPromptLength(input);
 
-  if (parsed.data.stream) {
-    if (!upstream.ok || !upstream.body) {
-      return upstream;
+    const idempotencyKey =
+      body.idempotency_key ?? request.headers.get("idempotency-key") ?? undefined;
+
+    if (body.stream) {
+      if (body.idempotency_key) {
+        throw new HttpError(400, "invalid_request", "Idempotency keys only work without streaming.");
+      }
+      const source = await stream(input);
+      return sseResponse(
+        chunks(source, Boolean(body.stream_options?.include_usage)),
+        source,
+        headers,
+      );
     }
 
-    const reader = upstream.body.getReader();
-    const decoder = new TextDecoder();
-    const encoder = new TextEncoder();
-    let buffer = "";
-    let model = parsed.data.model ?? "unknown";
-    let finished = false;
-
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        const { done, value } = await reader.read();
-        if (done) {
-          if (!finished) controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-          controller.close();
-          return;
-        }
-
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split("\n\n");
-        buffer = events.pop() ?? "";
-
-        for (const event of events) {
-          const dataLine = event
-            .split("\n")
-            .find((line) => line.startsWith("data: "));
-          if (!dataLine) continue;
-          const data = dataLine.slice(6);
-          try {
-            const payload = JSON.parse(data) as {
-              type?: string;
-              content?: string;
-              model?: string;
-              actualModel?: string;
-              error?: string;
-            };
-            if (payload.model || payload.actualModel) {
-              model = payload.model ?? payload.actualModel ?? model;
-            }
-            if (payload.type === "routing_decision") continue;
-            if (payload.type === "error") {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ error: { message: payload.error ?? "Stream failed", type: "server_error" } })}\n\n`,
-                ),
-              );
-              finished = true;
-              continue;
-            }
-            if (payload.type === "done") {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ id: `chatcmpl_${crypto.randomUUID()}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`,
-                ),
-              );
-              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-              finished = true;
-              continue;
-            }
-            if (payload.content) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ id: `chatcmpl_${crypto.randomUUID()}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta: { content: payload.content }, finish_reason: null }] })}\n\n`,
-                ),
-              );
-            }
-          } catch {
-            continue;
-          }
-        }
+    const { value, replayed } = await once(
+      idempotencyKey,
+      auth.keyId ?? "owner",
+      body,
+      async () => {
+        const result = await complete(input);
+        return {
+          id: `chatcmpl-${result.id}`,
+          object: "chat.completion",
+          created: Math.floor(Date.now() / 1000),
+          model: `${result.provider}/${result.model}`,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: result.content || (result.toolCalls ? null : ""),
+                ...(result.toolCalls ? { tool_calls: withIds(result.toolCalls) } : {}),
+              },
+              logprobs: null,
+              finish_reason: result.finishReason,
+            },
+          ],
+          usage: usage(result.inputTokens, result.outputTokens),
+          modelroute: fullReceipt(result),
+        };
       },
-      cancel() {
-        void reader.cancel();
-      },
+    );
+    return Response.json(value, {
+      headers: { ...headers, ...(replayed ? { "Idempotent-Replay": "true" } : {}) },
     });
-
-    return new Response(stream, {
-      status: upstream.status,
-      headers: {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Correlation-ID": upstream.headers.get("X-Correlation-ID") ?? "",
-      },
-    });
+  } catch (error) {
+    return openAIErrorResponse(error);
   }
-  const payload = await upstream.json().catch(() => null);
+}
 
-  if (!upstream.ok || !payload?.content) {
-    return Response.json(payload ?? { error: "Completion failed" }, {
-      status: upstream.status,
-      headers: upstream.headers,
+const usage = (input: number, output: number) => ({
+  prompt_tokens: input,
+  completion_tokens: output,
+  total_tokens: input + output,
+});
+
+/** Clients rely on every tool call having an id and a type. */
+const withIds = (calls: ToolCall[]) =>
+  calls.map((call, index) => ({
+    ...call,
+    id: call.id || `call_${index}_${crypto.randomUUID().slice(0, 8)}`,
+    type: call.type ?? "function",
+  }));
+
+async function* chunks(
+  source: GatewayStream,
+  includeUsage: boolean,
+): AsyncGenerator<string> {
+  const base = {
+    id: `chatcmpl-${source.id}`,
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model: `${source.provider}/${source.model}`,
+  };
+  const send = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+  const choice = (delta: object, finish: string | null = null) =>
+    send({ ...base, choices: [{ index: 0, delta, finish_reason: finish }] });
+
+  yield choice({ role: "assistant", content: "" });
+  let calls = 0;
+  try {
+    for await (const item of source.events) {
+      if (item.type === "delta") {
+        if (item.content) yield choice({ content: item.content });
+        if (item.toolCalls?.length) {
+          const fragments = item.toolCalls.map((call) => {
+            // Some providers send whole calls without an index or id.
+            const starts = Boolean(call.function?.name);
+            const index = call.index ?? (starts ? calls : Math.max(0, calls - 1));
+            if (!starts) return { ...call, index };
+            calls = Math.max(calls, index + 1);
+            return { ...withIds([call])[0], index };
+          });
+          yield choice({ tool_calls: fragments });
+        }
+      } else {
+        const { result } = item;
+        yield send({
+          ...base,
+          choices: [{ index: 0, delta: {}, finish_reason: result.finishReason }],
+          modelroute: fullReceipt(result),
+        });
+        if (includeUsage) {
+          yield send({
+            ...base,
+            choices: [],
+            usage: usage(result.inputTokens, result.outputTokens),
+          });
+        }
+      }
+    }
+  } catch (error) {
+    yield send({
+      error: {
+        message:
+          error instanceof GatewayError ? error.message : "The answer was interrupted.",
+        type: "server_error",
+        code: error instanceof GatewayError ? error.code : "internal_error",
+      },
     });
+  } finally {
+    await source.cancel();
   }
-
-  const decision = payload.routingDecision;
-  return Response.json(
-    {
-      id: `chatcmpl_${crypto.randomUUID()}`,
-      object: "chat.completion",
-      created: Math.floor(Date.now() / 1000),
-      model: parsed.data.model ?? decision.model,
-      choices: [
-        {
-          index: 0,
-          message: { role: "assistant", content: payload.content },
-          finish_reason: "stop",
-        },
-      ],
-      usage: {
-        prompt_tokens: decision.inputTokens ?? 0,
-        completion_tokens: decision.outputTokens ?? 0,
-        total_tokens:
-          (decision.inputTokens ?? 0) + (decision.outputTokens ?? 0),
-      },
-      modelroute: { routingDecision: decision },
-    },
-    {
-      headers: {
-        "X-Correlation-ID": upstream.headers.get("X-Correlation-ID") ?? "",
-      },
-    },
-  );
+  yield "data: [DONE]\n\n";
 }

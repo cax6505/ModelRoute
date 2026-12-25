@@ -1,125 +1,43 @@
-import { NextRequest } from "next/server";
-import { generateApiKey, validateRequestAuth } from "@/lib/middleware/auth";
-import { CreateApiKeySchema, createApiError } from "@/lib/schemas";
-import { getSupabaseAdmin } from "@/lib/db/client";
+import { HttpError, ownerRoute, readBody } from "@/lib/api/http";
+import { generateApiKey } from "@/lib/middleware/auth";
+import { CreateApiKeySchema } from "@/lib/schemas";
+import { getStore, type ApiKeyRecord } from "@/lib/store";
 
-export const dynamic = "force-dynamic";
+const visible = ({ keyHash: _hash, ...key }: ApiKeyRecord) => {
+  void _hash;
+  return key;
+};
 
-export async function GET(request: NextRequest) {
-  try {
-    const auth = await validateRequestAuth(request);
-    if (!auth.authenticated && process.env.NODE_ENV === "production") {
-      return createApiError(
-        "UNAUTHORIZED",
-        auth.error || "Invalid API key",
-        401,
-      );
-    }
-    const supabase = getSupabaseAdmin();
-    let query = supabase
-      .from("api_keys")
-      .select(
-        "id, name, key_prefix, rate_limit_rpm, is_revoked, last_used_at, created_at",
-      );
-    if (auth.userId) query = query.eq("user_id", auth.userId);
-    else return Response.json({ keys: [] });
-    const { data, error } = await query.order("created_at", {
-      ascending: false,
-    });
+export type VisibleKey = ReturnType<typeof visible>;
 
-    if (error) {
-      return Response.json({ keys: [] });
-    }
+export const GET = ownerRoute(async () => {
+  const store = await getStore();
+  return Response.json({ keys: (await store.listKeys()).map(visible) });
+});
 
-    return Response.json({ keys: data ?? [] });
-  } catch {
-    return createApiError("INTERNAL_ERROR", "Failed to fetch API keys", 500);
+/** The full key is returned once and never stored. */
+export const POST = ownerRoute(async (request) => {
+  const { name, rateLimitRpm } = await readBody(request, CreateApiKeySchema);
+  const { rawKey, keyHash, keyPrefix } = generateApiKey();
+  const key: ApiKeyRecord = {
+    id: crypto.randomUUID(),
+    name,
+    keyHash,
+    keyPrefix,
+    rateLimitRpm,
+    revoked: false,
+    lastUsedAt: null,
+    createdAt: Date.now(),
+  };
+  await (await getStore()).createKey(key);
+  return Response.json({ rawKey, key: visible(key) }, { status: 201 });
+});
+
+export const DELETE = ownerRoute(async (request) => {
+  const id = new URL(request.url).searchParams.get("id");
+  if (!id) throw new HttpError(400, "invalid_request", "Say which key to revoke.");
+  if (!(await (await getStore()).revokeKey(id))) {
+    throw new HttpError(404, "not_found", "That key was not found.");
   }
-}
-
-export async function POST(request: NextRequest) {
-  try {
-    const auth = await validateRequestAuth(request);
-    if (!auth.authenticated && process.env.NODE_ENV === "production") {
-      return createApiError(
-        "UNAUTHORIZED",
-        auth.error || "Invalid API key",
-        401,
-      );
-    }
-    const body = await request.json();
-    const parseResult = CreateApiKeySchema.safeParse(body);
-
-    if (!parseResult.success) {
-      return createApiError("VALIDATION_ERROR", "Invalid key parameters", 400);
-    }
-
-    const { name, rateLimitRpm } = parseResult.data;
-    const { rawKey, keyHash, keyPrefix } = await generateApiKey();
-
-    if (!auth.userId) {
-      return Response.json({
-        rawKey,
-        key: {
-          id: crypto.randomUUID(),
-          name,
-          key_prefix: keyPrefix,
-          rate_limit_rpm: rateLimitRpm,
-          is_revoked: false,
-          created_at: new Date().toISOString(),
-        },
-        persisted: false,
-      });
-    }
-
-    const supabase = getSupabaseAdmin();
-
-    const { data, error } = await supabase
-      .from("api_keys")
-      .insert({
-        user_id: auth.userId,
-        name,
-        key_hash: keyHash,
-        key_prefix: keyPrefix,
-        rate_limit_rpm: rateLimitRpm,
-      })
-      .select("id, name, key_prefix, created_at")
-      .single();
-
-    if (error)
-      return createApiError("DATABASE_ERROR", "Failed to persist API key", 503);
-
-    return Response.json({ rawKey, key: data, persisted: true });
-  } catch {
-    return createApiError("INTERNAL_ERROR", "Failed to create API key", 500);
-  }
-}
-
-export async function DELETE(request: NextRequest) {
-  try {
-    const auth = await validateRequestAuth(request);
-    if (!auth.authenticated && process.env.NODE_ENV === "production") {
-      return createApiError(
-        "UNAUTHORIZED",
-        auth.error || "Invalid API key",
-        401,
-      );
-    }
-    const id = new URL(request.url).searchParams.get("id");
-    if (!id)
-      return createApiError("VALIDATION_ERROR", "Key id is required", 400);
-    if (!auth.userId)
-      return Response.json({ revoked: true, id, persisted: false });
-    const supabase = getSupabaseAdmin();
-    let query = supabase
-      .from("api_keys")
-      .update({ is_revoked: true })
-      .eq("id", id);
-    if (auth.userId) query = query.eq("user_id", auth.userId);
-    const { error } = await query;
-    if (error) return createApiError("NOT_FOUND", "API key not found", 404);
-    return Response.json({ revoked: true, id });
-  } catch {
-    return createApiError("INTERNAL_ERROR", "Failed to revoke API key", 500);
-  }
-}
+  return Response.json({ revoked: true, id });
+});
