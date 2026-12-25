@@ -5,17 +5,29 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm test
-      - run: npm run build
+      - run: npm run package
+      # Some faults only appear in the production bundle, so start it once.
+      - name: Start the packaged app
+        run: |
+          node bin/modelroute.mjs --no-open --port 3210 &
+          for i in $(seq 1 60); do curl -sf localhost:3210/api/health && break; sleep 0.5; done
+          curl -sf localhost:3210/api/dashboard/session | grep '"authenticated":true'
+          curl -sf localhost:3210/dashboard > /dev/null
+          curl -sf localhost:3210/observatory > /dev/null
