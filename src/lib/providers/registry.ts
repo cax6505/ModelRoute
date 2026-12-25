@@ -1,163 +1,230 @@
 /**
- * Provider Registry — singleton that manages all LLM provider instances.
- *
- * Only instantiates providers that have valid API keys configured.
- * Provides lookup by name, listing of available providers, and
- * model information aggregation.
+ * Builds provider clients from whatever keys are configured, and keeps the
+ * catalog honest by comparing it with what each provider actually serves.
  */
 
-import type { LLMProvider, ProviderName, ModelInfo } from "@/lib/core/types";
-import { GroqProvider } from "./groq";
-import { GeminiProvider } from "./gemini";
-import { OpenRouterProvider } from "./openrouter";
+import type {
+  DiscoveredModel,
+  LLMProvider,
+  ModelInfo,
+  ProviderName,
+} from "@/lib/core/types";
+import { PROVIDER_NAMES } from "@/lib/core/types";
+import { providerCredentials } from "@/lib/config/runtime";
 import { logger } from "@/lib/logger";
+import { CATALOG, modelKey, OPENROUTER_DISCOVERED_LIMITS } from "./catalog";
+import { OpenAICompatibleProvider, type ProviderConfig } from "./openai-compatible";
 
 const log = logger.child({ component: "provider-registry" });
+const MODEL_LIST_TTL_MS = 60 * 60 * 1000;
+const MODEL_LIST_RETRY_MS = 5 * 60 * 1000;
 
-class ProviderRegistry {
-  private providers: Map<ProviderName, LLMProvider> = new Map();
-  private initialized = false;
-
-  /**
-   * Initialize providers based on available API keys.
-   * Called lazily on first access — not at module load time
-   * to avoid crashing during Next.js build.
-   *
-   * In development mode, re-initializes on every access to pick up
-   * env var changes without requiring a full server restart.
-   */
-  private init(): void {
-    // In development, always re-read env vars to handle hot module reloads
-    // and cases where env vars weren't available during initial module load.
-    if (this.initialized && process.env.NODE_ENV !== "development") return;
-
-    // If re-initializing in dev mode, only do so if providers are empty
-    // (avoids unnecessary re-creation of provider instances on every call).
-    if (this.initialized && this.providers.size > 0) return;
-
-    this.initialized = true;
-    this.providers.clear();
-
-    // Groq
-    const groqKey = process.env.GROQ_API_KEY;
-    if (groqKey) {
-      this.providers.set("groq", new GroqProvider(groqKey));
-      log.info("Groq provider initialized");
-    } else {
-      log.warn("Groq provider not available: GROQ_API_KEY not set");
+/** Free OpenRouter models that can hold a text conversation. */
+export function parseOpenRouterModels(
+  data: Record<string, unknown>[],
+): DiscoveredModel[] {
+  return data.flatMap((model) => {
+    const id = String(model.id);
+    const pricing = (model.pricing ?? {}) as Record<string, string>;
+    const free = Number(pricing.prompt) === 0 && Number(pricing.completion) === 0;
+    const modality = String(
+      (model.architecture as { modality?: string } | undefined)?.modality ?? "",
+    );
+    const listed = id === "openrouter/free" || id.endsWith(":free");
+    // "~" ids are moving aliases of models that are already listed.
+    if (!free || !listed || id.startsWith("~") || !modality.endsWith("->text")) {
+      return [];
     }
+    const supported = (model.supported_parameters ?? []) as string[];
+    return [
+      {
+        id,
+        name: String(model.name ?? id).replace(/\s*\(free\)$/i, ""),
+        contextWindow: Number(model.context_length) || undefined,
+        maxOutputTokens:
+          Number(
+            (model.top_provider as { max_completion_tokens?: number } | undefined)
+              ?.max_completion_tokens,
+          ) || undefined,
+        tools: supported.includes("tools"),
+      },
+    ];
+  });
+}
 
-    // Gemini
-    const geminiKey = process.env.GEMINI_API_KEY;
-    if (geminiKey) {
-      this.providers.set("gemini", new GeminiProvider(geminiKey));
-      log.info("Gemini provider initialized");
-    } else {
-      log.warn("Gemini provider not available: GEMINI_API_KEY not set");
-    }
+function configFor(name: ProviderName): ProviderConfig | null {
+  const credentials = providerCredentials(name);
+  if (!credentials.configured) return null;
+  const keys = credentials.values;
+  switch (name) {
+    case "groq":
+      return { name, baseUrl: "https://api.groq.com/openai/v1", apiKey: keys.GROQ_API_KEY };
+    case "gemini":
+      return {
+        name,
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+        apiKey: keys.GEMINI_API_KEY,
+      };
+    case "openrouter":
+      return {
+        name,
+        baseUrl: "https://openrouter.ai/api/v1",
+        apiKey: keys.OPENROUTER_API_KEY,
+        headers: { "X-Title": "ModelRoute" },
+        parseModels: parseOpenRouterModels,
+      };
+    case "cloudflare":
+      return {
+        name,
+        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(keys.CLOUDFLARE_ACCOUNT_ID)}/ai/v1`,
+        apiKey: keys.CLOUDFLARE_API_TOKEN,
+        canListModels: false,
+      };
+    case "nvidia":
+      return {
+        name,
+        baseUrl: "https://integrate.api.nvidia.com/v1",
+        apiKey: keys.NVIDIA_API_KEY,
+      };
+    case "ovh":
+      return {
+        name,
+        baseUrl: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+        // Answers are capped at 500 tokens, which hidden reasoning would use up.
+        extraBody: { reasoning_effort: "none" },
+      };
+  }
+}
 
-    const openRouterKey = process.env.OPENROUTER_API_KEY;
-    if (openRouterKey) {
-      this.providers.set("openrouter", new OpenRouterProvider(openRouterKey));
-      log.info("OpenRouter provider initialized");
-    } else {
-      log.warn("OpenRouter provider not available: OPENROUTER_API_KEY not set");
-    }
+export class ProviderRegistry {
+  private clients = new Map<ProviderName, { signature: string; client: LLMProvider }>();
+  private lists = new Map<
+    ProviderName,
+    { signature: string; expiresAt: number; models: DiscoveredModel[] | null }
+  >();
+  private overrides = new Map<ProviderName, LLMProvider>();
 
-    if (this.providers.size === 0) {
-      log.error(
-        "No LLM providers initialized — check that GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY is set in .env.local",
-      );
-    } else {
-      log.info(
-        `Provider registry initialized with ${this.providers.size} provider(s): ${Array.from(this.providers.keys()).join(", ")}`,
-      );
-    }
+  /** Replace a provider, or remove all replacements. Used by tests. */
+  override(providers: LLMProvider[] | null): void {
+    this.overrides = new Map((providers ?? []).map((p) => [p.name, p]));
+    this.lists.clear();
   }
 
-  /**
-   * Force re-initialization of providers.
-   * Useful when env vars have changed at runtime.
-   */
-  reset(): void {
-    this.initialized = false;
-    this.providers.clear();
-  }
-
-  /**
-   * Get a specific provider by name.
-   * Returns undefined if the provider is not configured.
-   */
   getProvider(name: ProviderName): LLMProvider | undefined {
-    this.init();
-    return this.providers.get(name);
+    if (this.overrides.size) return this.overrides.get(name);
+    const config = configFor(name);
+    if (!config) return undefined;
+    // Rebuilt only when the key changes, so saving a key takes effect at once.
+    const signature = `${config.baseUrl}|${config.apiKey ?? ""}`;
+    const existing = this.clients.get(name);
+    if (existing?.signature === signature) return existing.client;
+    const client = new OpenAICompatibleProvider(config);
+    this.clients.set(name, { signature, client });
+    this.lists.delete(name);
+    return client;
+  }
+
+  configuredProviders(): ProviderName[] {
+    return PROVIDER_NAMES.filter((name) => this.getProvider(name));
   }
 
   /**
-   * Get all available (configured) providers.
+   * Models that can be called right now: catalog entries the provider still
+   * serves, plus any new free OpenRouter models.
    */
-  getAvailableProviders(): LLMProvider[] {
-    this.init();
-    return Array.from(this.providers.values());
+  async availableModels(): Promise<ModelInfo[]> {
+    const lists = await Promise.all(
+      this.configuredProviders().map(async (name) => ({
+        name,
+        served: await this.servedModels(name),
+      })),
+    );
+    return lists.flatMap(({ name, served }) => {
+      const known = CATALOG.filter((model) => model.provider === name);
+      if (!served) return known;
+      const byId = new Map(served.map((model) => [model.id, model]));
+      const live = known
+        .filter((model) => byId.has(model.id))
+        .map((model) => {
+          const fresh = byId.get(model.id)!;
+          return {
+            ...model,
+            contextWindow: fresh.contextWindow ?? model.contextWindow,
+            tools: fresh.tools ?? model.tools,
+          };
+        });
+      if (name !== "openrouter") return live;
+      const knownIds = new Set(known.map((model) => model.id));
+      const discovered: ModelInfo[] = served
+        .filter((model) => !knownIds.has(model.id))
+        .map((model) => ({
+          id: model.id,
+          name: model.name ?? model.id,
+          provider: name,
+          tier: 1,
+          contextWindow: model.contextWindow ?? 32_768,
+          maxOutputTokens: Math.min(model.maxOutputTokens ?? 8_192, 8_192),
+          tools: model.tools ?? false,
+          typicalLatencyMs: 10_000,
+          limits: OPENROUTER_DISCOVERED_LIMITS,
+          discovered: true,
+        }));
+      return [...live, ...discovered];
+    });
   }
 
-  /**
-   * Get all available provider names.
-   */
-  getAvailableProviderNames(): ProviderName[] {
-    this.init();
-    return Array.from(this.providers.keys());
-  }
-
-  /**
-   * Check if a specific provider is configured.
-   */
-  hasProvider(name: ProviderName): boolean {
-    this.init();
-    return this.providers.has(name);
-  }
-
-  /**
-   * Get all models across all configured providers.
-   */
-  getAllModels(): ModelInfo[] {
-    this.init();
-    const models: ModelInfo[] = [];
-    for (const provider of this.providers.values()) {
-      models.push(...provider.models);
-    }
-    return models;
-  }
-
-  /**
-   * Find a specific model by ID across all providers.
-   */
-  findModel(
-    modelId: string,
-  ): { provider: LLMProvider; model: ModelInfo } | undefined {
-    this.init();
-    for (const provider of this.providers.values()) {
-      const model = provider.models.find((m) => m.id === modelId);
-      if (model) {
-        return { provider, model };
+  /** Catalog models a provider has stopped serving. */
+  async retiredModels(): Promise<string[]> {
+    const retired: string[] = [];
+    for (const name of this.configuredProviders()) {
+      const served = await this.servedModels(name);
+      if (!served) continue;
+      const ids = new Set(served.map((model) => model.id));
+      for (const model of CATALOG) {
+        if (model.provider === name && !ids.has(model.id)) {
+          retired.push(modelKey(name, model.id));
+        }
       }
     }
-    return undefined;
+    return retired;
+  }
+
+  private async servedModels(name: ProviderName): Promise<DiscoveredModel[] | null> {
+    const provider = this.getProvider(name);
+    if (!provider) return null;
+    const signature = this.clients.get(name)?.signature ?? "override";
+    const cached = this.lists.get(name);
+    if (cached && cached.signature === signature && cached.expiresAt > Date.now()) {
+      return cached.models;
+    }
+    try {
+      const models = await provider.listModels(AbortSignal.timeout(4_000));
+      // An empty list is far more likely a hiccup than a shutdown.
+      const usable = models?.length ? models : null;
+      this.lists.set(name, {
+        signature,
+        expiresAt: Date.now() + MODEL_LIST_TTL_MS,
+        models: usable,
+      });
+      return usable;
+    } catch (error) {
+      log.warn("Model list unavailable; using the built-in catalog", {
+        provider: name,
+        error: error instanceof Error ? error.message : "Unknown",
+      });
+      this.lists.set(name, {
+        signature,
+        expiresAt: Date.now() + MODEL_LIST_RETRY_MS,
+        models: cached?.models ?? null,
+      });
+      return cached?.models ?? null;
+    }
   }
 }
 
-/**
- * Singleton instance — uses globalThis to survive Next.js hot module reloads.
- * Without this, the module can be re-evaluated during HMR, creating a new
- * ProviderRegistry that may not have access to env vars yet.
- */
 const globalForProviders = globalThis as unknown as {
-  providerRegistry: ProviderRegistry | undefined;
+  modelrouteRegistry?: ProviderRegistry;
 };
 
-export const providerRegistry =
-  globalForProviders.providerRegistry ?? new ProviderRegistry();
-
-if (process.env.NODE_ENV !== "production") {
-  globalForProviders.providerRegistry = providerRegistry;
-}
+export const providerRegistry = (globalForProviders.modelrouteRegistry ??=
+  new ProviderRegistry());
