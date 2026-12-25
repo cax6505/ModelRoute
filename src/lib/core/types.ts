@@ -1,9 +1,6 @@
 /**
- * Core domain types for ModelRoute.
- * These types are framework-agnostic and used across the entire core layer.
+ * Core domain types. Framework-agnostic: nothing here imports Next.js.
  */
-
-// ─── Task Types ──────────────────────────────────────────────
 
 export const TASK_TYPES = [
   "code_generation",
@@ -15,27 +12,72 @@ export const TASK_TYPES = [
   "translation",
   "general",
 ] as const;
-
 export type TaskType = (typeof TASK_TYPES)[number];
 
-// ─── Priority Modes ──────────────────────────────────────────
-
-export const PRIORITY_MODES = ["fast", "quality", "cheap"] as const;
+/**
+ * quality: best measured answers. fast: lowest latency.
+ * cheap: every model is free, so this spends the most plentiful quota first.
+ */
+export const PRIORITY_MODES = ["quality", "fast", "cheap"] as const;
 export type PriorityMode = (typeof PRIORITY_MODES)[number];
 
-// ─── Provider Names ──────────────────────────────────────────
-
-export const PROVIDER_NAMES = ["groq", "gemini", "openrouter"] as const;
+export const PROVIDER_NAMES = [
+  "groq",
+  "gemini",
+  "openrouter",
+  "cloudflare",
+  "nvidia",
+  "ovh",
+] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
-// ─── Messages ────────────────────────────────────────────────
+// ─── Messages (OpenAI chat format) ───────────────────────────
 
-export interface Message {
-  role: "system" | "user" | "assistant";
-  content: string;
+export interface ContentPart {
+  type: string;
+  text?: string;
+  [key: string]: unknown;
 }
 
-// ─── LLM Provider Interface ─────────────────────────────────
+/** Kept loose on purpose: Gemini needs its extra_content echoed back. */
+export interface ToolCall {
+  id?: string;
+  type?: string;
+  index?: number;
+  function?: { name?: string; arguments?: string };
+  [key: string]: unknown;
+}
+
+export interface Message {
+  role: "system" | "developer" | "user" | "assistant" | "tool";
+  content: string | ContentPart[] | null;
+  name?: string;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ResponseFormat {
+  type: string;
+  json_schema?: { name?: string; schema?: unknown; strict?: boolean | null };
+}
+
+// ─── Models and quotas ───────────────────────────────────────
+
+export interface QuotaLimits {
+  /** Requests per minute. */
+  rpm?: number;
+  /** Requests per day. */
+  rpd?: number;
+  /** Tokens per minute. */
+  tpm?: number;
+  /** Tokens per day. */
+  tpd?: number;
+  /** Provider-specific daily allowance (Cloudflare neurons). */
+  unitsPerDay?: number;
+}
+
+/** How a provider's daily allowance refills. */
+export type QuotaReset = "utc-midnight" | "pacific-midnight" | "rolling" | "none";
 
 export interface ModelInfo {
   id: string;
@@ -43,92 +85,123 @@ export interface ModelInfo {
   provider: ProviderName;
   contextWindow: number;
   maxOutputTokens: number;
-  /** Cost per 1M input tokens in USD (even if free, track published rate) */
-  costPer1MInput: number;
-  /** Cost per 1M output tokens in USD */
-  costPer1MOutput: number;
-  /** Capability tier: 1 (fastest/simplest) → 3 (most capable) */
-  capabilityTier: 1 | 2 | 3;
-  /** Average latency in ms for a typical request */
-  avgLatencyMs: number;
+  /** Starting estimate before any evidence: 1 small, 2 mid-size, 3 large. */
+  tier: 1 | 2 | 3;
+  tools: boolean;
+  /** Typical latency in ms, used until real latency has been measured. */
+  typicalLatencyMs: number;
+  limits: QuotaLimits;
+  /** Daily units consumed per 1M tokens (Cloudflare). */
+  unitsPer1M?: { input: number; output: number };
+  /** Discovered from the provider at runtime instead of listed in the catalog. */
+  discovered?: boolean;
 }
 
-export interface CompletionRequest {
-  model: string;
+export interface CompletionParams {
   messages: Message[];
   maxTokens?: number;
   temperature?: number;
+  topP?: number;
+  stop?: string | string[];
+  seed?: number;
+  tools?: unknown[];
+  toolChoice?: unknown;
+  responseFormat?: ResponseFormat;
+}
+
+export interface CompletionRequest extends CompletionParams {
+  model: string;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
 
+export interface RateSignal {
+  limitRequests?: number;
+  remainingRequests?: number;
+}
+
 export interface CompletionResponse {
   content: string;
+  toolCalls?: ToolCall[];
+  finishReason: string;
   model: string;
   provider: ProviderName;
   inputTokens: number;
   outputTokens: number;
   latencyMs: number;
-  estimatedCostUsd: number;
+  rate?: RateSignal;
 }
 
 export interface StreamChunk {
-  content: string;
-  done: boolean;
-  /** Only present on the final chunk */
-  usage?: {
-    inputTokens: number;
-    outputTokens: number;
-    latencyMs: number;
-    estimatedCostUsd: number;
-  };
-}
-
-export interface ProviderHealth {
-  name: ProviderName;
-  available: boolean;
-  latencyMs?: number;
-  errorMessage?: string;
+  content?: string;
+  toolCalls?: ToolCall[];
+  finishReason?: string;
+  usage?: { inputTokens: number; outputTokens: number };
+  rate?: RateSignal;
 }
 
 export interface LLMProvider {
   readonly name: ProviderName;
-  readonly models: ModelInfo[];
-
-  /** Non-streaming completion */
   complete(request: CompletionRequest): Promise<CompletionResponse>;
-
-  /** Streaming completion — yields chunks as they arrive */
   stream(request: CompletionRequest): AsyncGenerator<StreamChunk>;
-
-  /** Quick health check — is this provider reachable? */
-  healthCheck(): Promise<ProviderHealth>;
+  /** IDs the provider currently serves for free, or null when unknown. */
+  listModels(signal?: AbortSignal): Promise<DiscoveredModel[] | null>;
 }
 
-// ─── Provider Errors ─────────────────────────────────────────
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  tools?: boolean;
+}
+
+// ─── Provider errors ─────────────────────────────────────────
+
+export type ErrorKind =
+  | "rate_limited"
+  | "auth"
+  | "payment_required"
+  | "model_missing"
+  | "bad_request"
+  | "too_large"
+  | "timeout"
+  | "unavailable"
+  | "cancelled";
 
 export class ProviderError extends Error {
   constructor(
     message: string,
     public readonly provider: ProviderName,
-    public readonly statusCode: number | undefined,
-    public readonly isRetryable: boolean,
-    public readonly originalError?: unknown,
+    public readonly kind: ErrorKind,
+    public readonly statusCode?: number,
+    public readonly retryAfterMs?: number,
+    /** Set when a rate-limit error reveals the daily request allowance. */
+    public readonly dailyLimit?: number,
+    /** A rate limit on this one model, not on the whole account. */
+    public readonly modelOnly = false,
   ) {
     super(message);
     this.name = "ProviderError";
   }
+
+  /**
+   * Next.js bundles the startup hook and the routes separately, so this class
+   * can exist twice in one server. Compare by shape, not by identity, or a
+   * rate limit raised in one bundle looks like an unknown error in the other.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return value instanceof Error && value.name === "ProviderError" && "kind" in value;
+  }
 }
 
-// ─── Classification ──────────────────────────────────────────
+// ─── Classification and routing ──────────────────────────────
 
 export interface ClassificationResult {
   taskType: TaskType;
   confidence: number;
-  method: "rules" | "llm" | "hybrid";
+  method: "rules" | "llm" | "hybrid" | "manual";
 }
-
-// ─── Routing ─────────────────────────────────────────────────
 
 export interface RoutingCandidate {
   provider: ProviderName;
@@ -136,30 +209,80 @@ export interface RoutingCandidate {
   weight: number;
 }
 
-export interface RoutingRule {
-  id: string;
-  userId: string | null;
+export interface Policy {
   taskType: TaskType;
-  priorityMode: PriorityMode;
+  priority: PriorityMode;
   candidates: RoutingCandidate[];
-  isActive: boolean;
+}
+
+export interface EvidenceSummary {
+  trials: number;
+  passes: number;
+  /** Estimated pass rate: evidence blended with the model's starting estimate. */
+  estimate: number;
+  avgLatencyMs: number | null;
+}
+
+export interface RankedCandidate {
+  provider: ProviderName;
+  model: string;
+  name: string;
+  score: number;
+  evidence: EvidenceSummary;
+  remainingToday: number | null;
+}
+
+export interface SkippedCandidate {
+  provider: ProviderName;
+  model: string;
+  reason: string;
 }
 
 export interface RoutingDecision {
   taskType: TaskType;
-  classifierMode: "rules" | "llm" | "hybrid";
+  classifierMode: ClassificationResult["method"];
   classifierConfidence: number;
-  provider: ProviderName;
-  model: string;
+  priority: PriorityMode;
+  mode: "evidence" | "policy" | "pinned";
   reason: string;
-  fallbacksConsidered: Array<{
-    provider: ProviderName;
-    model: string;
-    reason: string;
-  }>;
+  ranked: RankedCandidate[];
+  skipped: SkippedCandidate[];
 }
 
-// ─── Circuit Breaker ─────────────────────────────────────────
+// ─── Verification ────────────────────────────────────────────
+
+export interface VerifySpec {
+  /** auto: check what can be checked. strict: also hold streams until checked. */
+  mode: "auto" | "strict" | "off";
+  /** JavaScript assertions run against the generated code in a sandbox. */
+  tests?: string;
+  /** Require JSON, optionally matching this JSON Schema. */
+  json?: boolean;
+  jsonSchema?: unknown;
+  /** Text the answer has to contain (case-insensitive). */
+  contains?: string[];
+}
+
+export interface CheckResult {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface Verification {
+  status: "passed" | "failed" | "unchecked";
+  checks: CheckResult[];
+}
+
+export interface Attempt {
+  provider: ProviderName;
+  model: string;
+  outcome: "answered" | "failed_check" | ErrorKind;
+  latencyMs: number;
+  detail: string;
+}
+
+// ─── Circuit breaker ─────────────────────────────────────────
 
 export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
 
@@ -171,64 +294,16 @@ export interface CircuitBreakerStatus {
   nextRetryAt: number | null;
 }
 
-// ─── Request Logging ─────────────────────────────────────────
+/** Flatten OpenAI-style message content to plain text. */
+/** All the text in a conversation: instructions, documents and earlier turns. */
+export const conversationText = (messages: Message[]) =>
+  messages.map((message) => messageText(message.content)).filter(Boolean).join("\n\n");
 
-export interface RequestLogEntry {
-  id?: string;
-  userId: string;
-  correlationId: string;
-  promptHash: string;
-  promptLength: number;
-  promptText?: string | null;
-  responseText?: string | null;
-  taskType: TaskType;
-  classifierMode: "rules" | "llm" | "hybrid";
-  provider: ProviderName;
-  model: string;
-  routingReason: string;
-  priority: PriorityMode;
-  latencyMs: number;
-  inputTokens: number;
-  outputTokens: number;
-  estimatedCostUsd: number;
-  status: "success" | "error" | "fallback";
-  errorMessage?: string | null;
-  idempotencyKey?: string | null;
-  createdAt?: string;
-}
-
-// ─── Eval ────────────────────────────────────────────────────
-
-export interface BenchmarkPrompt {
-  id: string;
-  prompt: string;
-  taskType: TaskType;
-  difficulty: "easy" | "medium" | "hard";
-  expectedOutputHint?: string;
-}
-
-export interface EvalResult {
-  benchmarkId: string;
-  prompt: string;
-  expectedTaskType: TaskType;
-  actualTaskType: TaskType;
-  classificationCorrect: boolean;
-  provider: ProviderName;
-  model: string;
-  latencyMs: number;
-  qualityScore?: number;
-  response?: string;
-}
-
-export interface EvalRun {
-  id: string;
-  userId: string;
-  name: string;
-  status: "running" | "completed" | "failed";
-  totalPrompts: number;
-  completedPrompts: number;
-  avgQualityScore?: number;
-  results: EvalResult[];
-  createdAt: string;
-  completedAt?: string;
+export function messageText(content: Message["content"]): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  return content
+    .map((part) => (typeof part.text === "string" ? part.text : ""))
+    .filter(Boolean)
+    .join("\n");
 }

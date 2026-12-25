@@ -12,7 +12,12 @@
  * - cooldownMs: time to wait before moving from OPEN to HALF_OPEN
  */
 
-import type { CircuitState, CircuitBreakerStatus, ProviderName } from "./types";
+import {
+  PROVIDER_NAMES,
+  type CircuitBreakerStatus,
+  type CircuitState,
+  type ProviderName,
+} from "./types";
 import { logger } from "@/lib/logger";
 
 export interface CircuitBreakerConfig {
@@ -35,14 +40,20 @@ interface ProviderCircuit {
   failures: number[]; // timestamps of recent failures
   lastFailureAt: number | null;
   openedAt: number | null;
-  probeClaimed: boolean;
+  /** When the one recovery request was handed out. */
+  probeClaimedAt: number | null;
 }
+
+/** A lost recovery request must not lock the provider out for good. */
+const PROBE_LIMIT_MS = 60_000;
+
+const isProbing = (circuit: ProviderCircuit) =>
+  circuit.probeClaimedAt !== null && Date.now() - circuit.probeClaimedAt < PROBE_LIMIT_MS;
 
 /**
  * Manages circuit breakers for all LLM providers.
- * In-memory implementation — fine for serverless because each
- * invocation is short-lived. For persistent state across cold starts,
- * integrate with Redis/Upstash if needed later.
+ * State is per process and only covers outages (errors and timeouts). Rate
+ * limits, retired models and rejected keys are stored in the database.
  */
 export class CircuitBreakerManager {
   private circuits: Map<ProviderName, ProviderCircuit> = new Map();
@@ -71,7 +82,7 @@ export class CircuitBreakerManager {
         Date.now() - circuit.openedAt >= this.config.cooldownMs
       ) {
         circuit.state = "HALF_OPEN";
-        circuit.probeClaimed = true;
+        circuit.probeClaimedAt = Date.now();
         this.log.info(
           `Circuit for ${provider} moved to HALF_OPEN (cooldown elapsed)`,
           {
@@ -84,9 +95,15 @@ export class CircuitBreakerManager {
     }
 
     // HALF_OPEN — claim one local probe request.
-    if (circuit.probeClaimed) return false;
-    circuit.probeClaimed = true;
+    if (isProbing(circuit)) return false;
+    circuit.probeClaimedAt = Date.now();
     return true;
+  }
+
+  /** Would a request be let through now? Unlike isAvailable, claims nothing. */
+  canTry(provider: ProviderName): boolean {
+    const { state } = this.getStatus(provider);
+    return state !== "OPEN" && !(state === "HALF_OPEN" && isProbing(this.getCircuit(provider)));
   }
 
   /**
@@ -102,7 +119,12 @@ export class CircuitBreakerManager {
     circuit.state = "CLOSED";
     circuit.failures = [];
     circuit.openedAt = null;
-    circuit.probeClaimed = false;
+    circuit.probeClaimedAt = null;
+  }
+
+  /** Give back a probe that ended without saying anything about health. */
+  release(provider: ProviderName): void {
+    this.getCircuit(provider).probeClaimedAt = null;
   }
 
   /**
@@ -117,7 +139,7 @@ export class CircuitBreakerManager {
       circuit.state = "OPEN";
       circuit.openedAt = now;
       circuit.lastFailureAt = now;
-      circuit.probeClaimed = false;
+      circuit.probeClaimedAt = null;
       this.log.warn(`Circuit for ${provider} probe failed → OPEN`, {
         provider,
       });
@@ -135,7 +157,7 @@ export class CircuitBreakerManager {
     if (circuit.failures.length >= this.config.failureThreshold) {
       circuit.state = "OPEN";
       circuit.openedAt = now;
-      circuit.probeClaimed = false;
+      circuit.probeClaimedAt = null;
       this.log.warn(
         `Circuit for ${provider} tripped → OPEN (${circuit.failures.length} failures in ${this.config.rollingWindowMs}ms window)`,
         { provider, failureCount: circuit.failures.length },
@@ -176,8 +198,7 @@ export class CircuitBreakerManager {
    * Get status of all tracked providers.
    */
   getAllStatus(): CircuitBreakerStatus[] {
-    const providers: ProviderName[] = ["groq", "gemini", "openrouter"];
-    return providers.map((p) => this.getStatus(p));
+    return PROVIDER_NAMES.map((provider) => this.getStatus(provider));
   }
 
   /**
@@ -189,7 +210,7 @@ export class CircuitBreakerManager {
       failures: [],
       lastFailureAt: null,
       openedAt: null,
-      probeClaimed: false,
+      probeClaimedAt: null,
     });
     this.log.info(`Circuit for ${provider} manually reset → CLOSED`, {
       provider,
@@ -203,12 +224,17 @@ export class CircuitBreakerManager {
         failures: [],
         lastFailureAt: null,
         openedAt: null,
-        probeClaimed: false,
+        probeClaimedAt: null,
       });
     }
     return this.circuits.get(provider)!;
   }
 }
 
-/** Singleton instance for the application */
-export const circuitBreaker = new CircuitBreakerManager();
+const globalForBreaker = globalThis as unknown as {
+  modelrouteBreaker?: CircuitBreakerManager;
+};
+
+/** Shared across route bundles in the same process. */
+export const circuitBreaker = (globalForBreaker.modelrouteBreaker ??=
+  new CircuitBreakerManager());

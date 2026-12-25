@@ -11,12 +11,7 @@
  * from influencing the classification system prompt.
  */
 
-import type {
-  ClassificationResult,
-  TaskType,
-  LLMProvider,
-  Message,
-} from "./types";
+import type { ClassificationResult, Message, TaskType } from "./types";
 import { TASK_TYPES } from "./types";
 import { logger } from "@/lib/logger";
 
@@ -122,6 +117,17 @@ const CLASSIFICATION_RULES: ClassificationRule[] = [
   },
 ];
 
+const LANGUAGES =
+  "spanish|french|german|italian|portuguese|dutch|russian|ukrainian|polish|turkish|arabic|hebrew|hindi|telugu|tamil|bengali|urdu|japanese|chinese|mandarin|korean|vietnamese|thai|indonesian|swedish|norwegian|danish|finnish|greek|czech|romanian|hungarian|english|latin";
+
+const TRANSLATION_REQUEST = new RegExp(
+  `\\btranslat(e|ion)\\b|\\b(convert|say|write|put|rewrite)\\b.{0,60}\\b(in|to|into)\\s+(${LANGUAGES})\\b`,
+  "i",
+);
+
+const CODE_REQUEST =
+  /^(?:please\s+|can you\s+|could you\s+)?(?:write|create|build|implement|generate|make|fix|debug|refactor|code|convert|rewrite|optimi[sz]e|add|develop)\b.{0,80}?\b(?:function|class|method|(?:python|bash|shell|node|js|javascript|typescript|sql|deploy\w*|build)\s+script|script\s+(?:that|to|which)|program|algorithm|(?:sql|graphql|database)\s+query|regex|regular expression|unit tests?|react component|component|hook|endpoint|middleware|http client|cli)\b/i;
+
 /**
  * Classify a prompt using rule-based heuristics.
  */
@@ -129,16 +135,16 @@ export function classifyWithRules(prompt: string): ClassificationResult {
   const normalizedPrompt = prompt.trim();
 
   // Explicit task verbs are stronger evidence than generic question words.
-  // Resolve them first so "translate this" is not mistaken for simple QA.
-  if (
-    /\b(translate|convert)\b/i.test(normalizedPrompt) &&
-    /\b(to|into|from)\b/i.test(normalizedPrompt)
-  ) {
+  // Code comes first: "write a script to extract emails" asks for code.
+  if (CODE_REQUEST.test(normalizedPrompt)) {
+    return { taskType: "code_generation", confidence: 0.95, method: "rules" };
+  }
+  if (TRANSLATION_REQUEST.test(normalizedPrompt)) {
     return { taskType: "translation", confidence: 0.98, method: "rules" };
   }
   if (
     /\b(write|compose|create|craft|draft)\b/i.test(normalizedPrompt) &&
-    /\b(story|poem|haiku|essay|narrative|dialogue|script|limerick|sonnet|poetic names?)\b/i.test(
+    /\b(story|poem|haiku|essay|narrative|dialogue|screenplay|limerick|sonnet|taglines?|slogans?|poetic names?)\b/i.test(
       normalizedPrompt,
     )
   ) {
@@ -225,14 +231,11 @@ export function classifyWithRules(prompt: string): ClassificationResult {
     }
   }
 
-  // Confidence: normalize to 0-1 based on score
-  const confidence =
-    totalScore > 0 ? Math.min(bestScore / Math.max(totalScore, 1), 1) : 0.1; // Very low confidence if no rules matched
-
-  // If no rules matched at all, default to general
-  if (bestScore === 0) {
-    bestType = "general";
+  // Length alone says nothing about the task, so ask for a real match.
+  if (bestScore < 2) {
+    return { taskType: "general", confidence: 0.2, method: "rules" };
   }
+  const confidence = Math.min(bestScore / totalScore, 1);
 
   return {
     taskType: bestType,
@@ -263,10 +266,11 @@ Do not include any explanation, markdown formatting, or additional text.`;
  * Classify a prompt using an LLM call.
  * Uses structured message roles to prevent prompt injection.
  */
+export type AskModel = (messages: Message[]) => Promise<string>;
+
 export async function classifyWithLLM(
   prompt: string,
-  provider: LLMProvider,
-  model: string,
+  ask: AskModel,
 ): Promise<ClassificationResult> {
   // SECURITY: User input is in the user role, not concatenated into system instructions
   const messages: Message[] = [
@@ -275,16 +279,9 @@ export async function classifyWithLLM(
   ];
 
   try {
-    const response = await provider.complete({
-      model,
-      messages,
-      maxTokens: 50,
-      temperature: 0,
-      timeoutMs: 5_000, // Classification should be fast
-    });
-
-    // Parse and validate the LLM's response
-    const parsed = JSON.parse(response.content.trim());
+    const reply = await ask(messages);
+    // Models sometimes wrap the object in a code fence.
+    const parsed = JSON.parse(reply.match(/\{[^{}]*\}/)?.[0] ?? reply);
 
     if (
       parsed.taskType &&
@@ -298,9 +295,7 @@ export async function classifyWithLLM(
       };
     }
 
-    log.warn("LLM classifier returned invalid format, falling back to rules", {
-      response: response.content.substring(0, 200),
-    });
+    log.warn("LLM classifier returned an invalid format; using rules");
     return classifyWithRules(prompt);
   } catch (error) {
     log.warn("LLM classification failed, falling back to rules", {
@@ -319,8 +314,7 @@ const HYBRID_CONFIDENCE_THRESHOLD = 0.5;
  */
 export async function classifyHybrid(
   prompt: string,
-  provider: LLMProvider,
-  model: string,
+  ask: AskModel,
 ): Promise<ClassificationResult> {
   const rulesResult = classifyWithRules(prompt);
 
@@ -333,7 +327,7 @@ export async function classifyHybrid(
     rulesConfidence: rulesResult.confidence,
   });
 
-  const llmResult = await classifyWithLLM(prompt, provider, model);
+  const llmResult = await classifyWithLLM(prompt, ask);
   return {
     ...llmResult,
     method: "hybrid",
@@ -347,23 +341,10 @@ export async function classifyHybrid(
 export async function classify(
   prompt: string,
   mode: "rules" | "llm" | "hybrid",
-  provider?: LLMProvider,
-  model?: string,
+  ask?: AskModel,
 ): Promise<ClassificationResult> {
-  if (mode === "rules") {
-    return classifyWithRules(prompt);
-  }
-
-  if (!provider || !model) {
-    log.warn(
-      "LLM/hybrid mode requested but no provider available, falling back to rules",
-    );
-    return classifyWithRules(prompt);
-  }
-
-  if (mode === "llm") {
-    return classifyWithLLM(prompt, provider, model);
-  }
-
-  return classifyHybrid(prompt, provider, model);
+  if (mode === "rules" || !ask) return classifyWithRules(prompt);
+  return mode === "llm"
+    ? classifyWithLLM(prompt, ask)
+    : classifyHybrid(prompt, ask);
 }
