@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Wordmark } from "@/components/design-system";
 import { buttonClass } from "@/components/design-system/button-class";
+import { SnowToggle } from "@/components/snow-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 export const REPO_URL = "https://github.com/cax6505/ModelRoute";
@@ -21,6 +22,10 @@ export function Site({ children }: { children: ReactNode }) {
           <a href={REPO_URL} className={`${buttonClass("ghost", "sm")} max-sm:hidden`}>
             GitHub
           </a>
+          {/* No room for it up here on a phone, so it moves to the footer. */}
+          <span className="max-sm:hidden">
+            <SnowToggle />
+          </span>
           <ThemeToggle />
           <Link href="/dashboard" className={buttonClass("secondary", "sm")}>
             Dashboard
@@ -34,6 +39,9 @@ export function Site({ children }: { children: ReactNode }) {
           <a href={REPO_URL} className="underline underline-offset-2 hover:text-ink">
             Source code
           </a>
+          <span className="sm:hidden">
+            <SnowToggle />
+          </span>
         </div>
       </footer>
     </div>

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Geist, Geist_Mono } from "next/font/google";
+import { Snow } from "@/components/snow";
 import "./globals.css";
 
 const bricolage = Bricolage_Grotesque({ subsets: ["latin"], variable: "--font-bricolage" });
@@ -19,8 +20,8 @@ export const viewport: Viewport = {
   ],
 };
 
-// Runs before the first paint so the saved theme never flashes.
-const THEME_SCRIPT = `try{var t=localStorage.getItem("modelroute-theme");document.documentElement.dataset.theme=t==="dark"||t==="light"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}catch(e){}`;
+// Runs before the first paint so the saved theme and snow choice never flash.
+const THEME_SCRIPT = `try{var t=localStorage.getItem("modelroute-theme");document.documentElement.dataset.theme=t==="dark"||t==="light"?t:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";if(localStorage.getItem("modelroute-snow")==="off")document.documentElement.dataset.snow="off"}catch(e){}`;
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
@@ -35,7 +36,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
-      <body>{children}</body>
+      <body>
+        <Snow />
+        {children}
+      </body>
     </html>
   );
 }

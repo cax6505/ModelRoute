@@ -23,6 +23,7 @@ import {
   Sheet,
   Wordmark,
 } from "@/components/design-system";
+import { SnowToggle } from "@/components/snow-toggle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceContext } from "@/components/workspace";
 import { useApi, useBrowserValue } from "@/lib/client";
@@ -111,7 +112,10 @@ export function Shell({ owner, children }: { owner: boolean; children: ReactNode
       <ProviderPanel owner={owner} overview={overview} onNavigate={() => setMenuOpen(false)} />
       <div className="flex items-center justify-between border-t border-line px-4 py-3">
         <span className="px-2 text-xs text-ink-faint">{owner ? "Running locally" : "Public site"}</span>
-        <ThemeToggle />
+        <div className="flex items-center">
+          <SnowToggle />
+          <ThemeToggle />
+        </div>
       </div>
     </>
   );

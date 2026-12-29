@@ -65,6 +65,8 @@
   --danger: #c4271a;
   --danger-soft: #fcebea;
   --night: #16130f;
+  /* White would vanish on warm paper, so light-theme snow is an icy blue. */
+  --snow: #9dbbd6;
   --segment: #ffffff;
   --chart: #2f54eb;
   --scale: #0e9f8e;
@@ -101,6 +103,7 @@
   --danger: #ff8f86;
   --danger-soft: #3d1f1d;
   --night: #0d0c0a;
+  --snow: #e4eef8;
   --segment: #453f37;
   --chart: #6f8cff;
   --scale: #25b8a6;
@@ -116,8 +119,8 @@
     background: var(--canvas);
     scroll-behavior: smooth;
   }
+  /* No background here: it would cover the snow, which sits just above the html one. */
   body {
-    background: var(--canvas);
     color: var(--ink);
     font-family: var(--font-geist), system-ui, sans-serif;
     font-size: 14px;
@@ -226,6 +229,54 @@
 .skeleton {
   background: var(--surface-sunken);
   animation: pulse-soft 1.6s ease-in-out infinite;
+}
+
+/* Behind the content, so text and cards are never covered. */
+.snow {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.snow span {
+  position: absolute;
+  top: -12px;
+  left: var(--x);
+  width: var(--size);
+  height: var(--size);
+  background: radial-gradient(closest-side, var(--snow) 45%, transparent);
+  opacity: var(--strength);
+  animation:
+    snow-fall var(--fall) linear var(--delay) infinite,
+    snow-sway var(--sway-time) ease-in-out var(--delay) infinite alternate;
+}
+/* Two properties, so falling and swaying run side by side on one element. */
+@keyframes snow-fall {
+  to {
+    translate: 0 calc(100vh + 24px);
+  }
+}
+@keyframes snow-sway {
+  from {
+    transform: translateX(calc(var(--sway) * -1));
+  }
+  to {
+    transform: translateX(var(--sway));
+  }
+}
+[data-snow="off"] .snow {
+  display: none;
+}
+@media (max-width: 640px) {
+  .snow span:nth-child(even) {
+    display: none;
+  }
+}
+@media print, (prefers-reduced-motion: reduce) {
+  .snow {
+    display: none;
+  }
 }
 
 /* Side sheet and dialog, driven by Base UI's transition attributes. */
