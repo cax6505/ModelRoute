@@ -242,20 +242,19 @@
   position: fixed;
   inset: 0;
   z-index: -1;
-  overflow: hidden;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
-.snow span {
-  position: absolute;
-  top: -12px;
-  left: var(--x);
-  width: var(--size);
-  height: var(--size);
-  background: radial-gradient(closest-side, var(--snow) 55%, transparent);
-  opacity: var(--strength);
-  animation:
-    snow-fall var(--fall) linear var(--delay) infinite,
-    snow-sway var(--sway-time) ease-in-out var(--delay) infinite alternate;
+/* Outlines what the pointer has left of the snow; set by src/lib/snow.ts. Not
+   inherited, so a change never restyles everything inside the card. */
+@property --snow-top-cut {
+  syntax: "*";
+  inherits: false;
+}
+@property --snow-foot-cut {
+  syntax: "*";
+  inherits: false;
 }
 /* Settled snow: a cap along a component's top edge, a low bank at its foot, and
    a drift where the page ends. Each shape is a tile that repeats without a seam. */
@@ -272,6 +271,8 @@
 }
 .snow-top::before {
   content: "";
+  --snow-top-cut: inherit;
+  clip-path: var(--snow-top-cut, none);
   /* Over a card's own content, but under menus and sheets. */
   z-index: 1;
   top: -15px;
@@ -283,6 +284,8 @@
 }
 .snow-foot::after {
   content: "";
+  --snow-foot-cut: inherit;
+  clip-path: var(--snow-foot-cut, none);
   right: 12px;
   bottom: -2px;
   left: 12px;
@@ -298,6 +301,7 @@
   border-radius: 0;
 }
 .snow-drift {
+  clip-path: var(--snow-top-cut, none);
   z-index: -1;
   right: 0;
   bottom: 0;
@@ -305,30 +309,11 @@
   height: 28px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='28'%3E%3ClinearGradient id='g' x2='0' y2='1'%3E%3Cstop stop-color='%23fff'/%3E%3Cstop offset='1' stop-color='%23cfe0f0'/%3E%3C/linearGradient%3E%3Cpath fill='url%28%23g%29' d='M0 28V14.0C17 14.2 33 14.1 50 13.8C67 13.6 83 12.5 100 12.5C117 12.5 133 13.3 150 13.9C167 14.5 183 16.1 200 16.2C217 16.3 233 15.4 250 14.7C267 13.9 283 12.3 300 11.5C317 10.7 333 10.7 350 10.0C367 9.3 383 8.6 400 7.4C417 6.3 433 4.0 450 3.1C467 2.2 483 1.8 500 2.2C517 2.5 533 4.3 550 5.2C567 6.1 583 6.8 600 7.5C617 8.1 633 8.2 650 9.2C667 10.1 683 12.0 700 13.1C717 14.2 733 15.7 750 16.0C767 16.2 783 15.1 800 14.6C817 14.2 833 13.2 850 13.1C867 13.0 883 13.9 900 14.0V28Z'/%3E%3C/svg%3E") repeat-x;
 }
-/* Two properties, so falling and swaying run side by side on one element. */
-@keyframes snow-fall {
-  to {
-    translate: 0 calc(100vh + 24px);
-  }
-}
-@keyframes snow-sway {
-  from {
-    transform: translateX(calc(var(--sway) * -1));
-  }
-  to {
-    transform: translateX(var(--sway));
-  }
-}
 [data-snow="off"] .snow,
 [data-snow="off"] .snow-drift,
 [data-snow="off"] .snow-top::before,
 [data-snow="off"] .snow-foot::after {
   display: none;
-}
-@media (max-width: 640px) {
-  .snow span:nth-child(even) {
-    display: none;
-  }
 }
 @media print, (prefers-reduced-motion: reduce) {
   .snow,

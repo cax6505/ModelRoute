@@ -34,7 +34,7 @@ The sidebar is 264px on desktop and a sheet below 1024px. Dashboard content is c
 
 Transform and opacity only, 120 to 420ms, with `cubic-bezier(0.2, 0, 0, 1)` or the emphasised `cubic-bezier(0.16, 1, 0.3, 1)`. A receipt rises 8px as it prints, bars grow once, sheets slide 24px, and streaming text has a blinking caret. All of it stops under reduced motion.
 
-Snow falls behind every page, slower than the limits above because it is scenery. It stays under the content, never over text or cards, and uses `--snow` for its colour. It settles as a cap on the top edge of cards (`snow-top`), a low bank at their foot (`snow-foot`) and a drift where the page ends, all white, with `--snow-edge` outlining them on light paper. A card with snow must not clip its overflow; clip an element inside it instead. The snowflake button next to the theme button (in the footer of public pages on phones) turns it off and the choice is remembered.
+Snow falls behind every page, slower than the limits above because it is scenery. It stays under the content, never over text or cards, and uses `--snow` for its colour. It settles as a cap on the top edge of cards (`snow-top`), a low bank at their foot (`snow-foot`) and a drift where the page ends, all white, with `--snow-edge` outlining them on light paper. The pointer and trackpad swipes push the flakes along, and the pointer brushes settled snow away; it grows back after a few seconds. A card with snow must not clip its overflow; clip an element inside it instead. The snowflake button next to the theme button (in the footer of public pages on phones) turns it off and the choice is remembered.
 
 ## Charts
 
