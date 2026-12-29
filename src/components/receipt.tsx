@@ -58,7 +58,7 @@ export function ReceiptSlip({
     (candidate) => !(candidate.provider === data.provider && candidate.model === data.model),
   );
   return (
-    <div className={cn("drop-shadow-[0_8px_18px_rgba(91,66,40,0.12)]", className)}>
+    <div className={cn("snow-top drop-shadow-[0_8px_18px_rgba(91,66,40,0.12)]", className)}>
       <div className="receipt-slip space-y-4 rounded-t-sm bg-surface px-5 pt-5 text-[13px]">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-base font-semibold">{heading}</h2>

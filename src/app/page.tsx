@@ -119,7 +119,7 @@ export default function HomePage() {
         </ol>
       </section>
 
-      <section className="mt-28 bg-night text-paper">
+      <section className="snow-top snow-foot snow-wide mt-28 bg-night text-paper">
         <div className="mx-auto grid max-w-[1200px] items-center gap-x-16 gap-y-10 px-4 py-16 sm:px-8 lg:grid-cols-2 lg:py-20">
           <div>
             <h2 className="text-[28px] leading-tight font-semibold sm:text-[40px]">
@@ -205,8 +205,12 @@ export default function HomePage() {
           one model that works without a key, and you add more with free keys from the dashboard.
         </p>
         <div className="mt-8 grid items-start gap-6 lg:grid-cols-2">
-          <CodeBlock code={INSTALL} language="Terminal" />
-          <CodeBlock code={CODE} language="Python" />
+          <div className="snow-top snow-foot min-w-0">
+            <CodeBlock code={INSTALL} language="Terminal" />
+          </div>
+          <div className="snow-top snow-foot min-w-0">
+            <CodeBlock code={CODE} language="Python" />
+          </div>
         </div>
       </section>
     </Site>

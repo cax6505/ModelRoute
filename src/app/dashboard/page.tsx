@@ -190,7 +190,7 @@ export default function PlaygroundPage() {
               event.preventDefault();
               void send();
             }}
-            className="rounded-lg border border-line bg-surface shadow-rest focus-within:shadow-raised"
+            className="snow-top snow-foot rounded-lg border border-line bg-surface shadow-rest focus-within:shadow-raised"
           >
             <label htmlFor="prompt" className="sr-only">
               Prompt

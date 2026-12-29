@@ -186,8 +186,8 @@ function Bars({ data }: { data: Stats }) {
 function ByModel({ rows }: { rows: Stats["byModel"] }) {
   const most = Math.max(...rows.map((row) => row.requests));
   return (
-    <Card flush title="By model" className="overflow-hidden">
-      <div className="overflow-x-auto">
+    <Card flush title="By model">
+      <div className="overflow-x-auto rounded-b-lg">
         <table className="w-full min-w-[720px]">
           <thead className="border-y border-line">
             <tr>

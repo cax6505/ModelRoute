@@ -132,8 +132,8 @@ function Results({ first, path, dimmed }: { first: History; path: string; dimmed
   };
   return (
     <>
-      <Card flush className={cn("overflow-hidden transition-opacity", dimmed && "opacity-60")}>
-        <div className="overflow-x-auto">
+      <Card flush className={cn("transition-opacity", dimmed && "opacity-60")}>
+        <div className="overflow-x-auto rounded-lg">
           <table className="w-full min-w-[760px]">
             <thead className="border-b border-line">
               <tr>

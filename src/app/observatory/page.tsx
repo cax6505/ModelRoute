@@ -54,25 +54,27 @@ export default function ObservatoryPage() {
         )}
 
         {ranked.length ? (
-          <div className="mt-10 overflow-x-auto rounded-lg border border-line bg-surface shadow-rest" tabIndex={0} role="region" aria-label="Results">
-            <table className="w-full min-w-[820px]">
-              <thead className="border-b border-line text-left text-xs text-ink-faint">
-                <tr>
-                  <th scope="col" className="px-5 py-3 font-medium">Model</th>
-                  <th scope="col" className="px-3 py-3 font-medium">Passed</th>
-                  {GROUPS.map((group) => (
-                    <th key={group} scope="col" className="px-3 py-3 text-center font-medium">{group}</th>
+          <div className="snow-top snow-foot mt-10">
+            <div className="overflow-x-auto rounded-lg border border-line bg-surface shadow-rest" tabIndex={0} role="region" aria-label="Results">
+              <table className="w-full min-w-[820px]">
+                <thead className="border-b border-line text-left text-xs text-ink-faint">
+                  <tr>
+                    <th scope="col" className="px-5 py-3 font-medium">Model</th>
+                    <th scope="col" className="px-3 py-3 font-medium">Passed</th>
+                    {GROUPS.map((group) => (
+                      <th key={group} scope="col" className="px-3 py-3 text-center font-medium">{group}</th>
+                    ))}
+                    <th scope="col" className="px-3 py-3 text-right font-medium">Typical time</th>
+                    <th scope="col" className="px-5 py-3 font-medium">Past runs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {ranked.map((standing) => (
+                    <Row key={`${standing.result.provider}/${standing.result.model}`} standing={standing} />
                   ))}
-                  <th scope="col" className="px-3 py-3 text-right font-medium">Typical time</th>
-                  <th scope="col" className="px-5 py-3 font-medium">Past runs</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {ranked.map((standing) => (
-                  <Row key={`${standing.result.provider}/${standing.result.model}`} standing={standing} />
-                ))}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
           </div>
         ) : (
           <p className="mt-10 rounded-lg border border-dashed border-line-strong px-6 py-14 text-center text-ink-muted">

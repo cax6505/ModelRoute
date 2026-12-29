@@ -270,7 +270,7 @@ export function Card({
 }) {
   return (
     <section
-      className={cn("min-w-0 rounded-lg border border-line bg-surface shadow-rest", className)}
+      className={cn("snow-top snow-foot min-w-0 rounded-lg border border-line bg-surface shadow-rest", className)}
     >
       {(title || action) && (
         <header className="flex flex-wrap items-start justify-between gap-3 px-5 pt-5 pb-4">
@@ -300,7 +300,7 @@ export function Stat({
   note?: ReactNode;
 }) {
   return (
-    <div className="rounded-lg border border-line bg-surface p-5 shadow-rest">
+    <div className="snow-top snow-foot rounded-lg border border-line bg-surface p-5 shadow-rest">
       <p className="text-[13px] text-ink-muted">{label}</p>
       <p className="mt-1 font-display text-[28px] leading-9 font-semibold tracking-tight">{value}</p>
       {note && <p className="mt-1 text-xs text-ink-faint">{note}</p>}

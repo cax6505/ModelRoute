@@ -116,9 +116,9 @@ export default function KeysPage() {
           {error && <LoadError message={error} retry={reload} />}
           {!data && !error && <LoadingCards count={1} />}
           {data && (
-            <Card flush title="Your keys" className="overflow-hidden">
+            <Card flush title="Your keys">
               {data.keys.length ? (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto rounded-b-lg">
                   <table className="w-full min-w-[560px]">
                     <thead className="border-y border-line">
                       <tr>

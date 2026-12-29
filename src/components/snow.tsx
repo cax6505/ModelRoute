@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-const FLAKES = 64;
+const FLAKES = 80;
 
 /** Spread evenly but without a visible pattern, and the same on every render. */
 const scatter = (index: number, step: number) => (index * step) % 1;
@@ -11,7 +11,7 @@ const flakes = Array.from({ length: FLAKES }, (_, index) => {
   const fall = 26 - depth * 14;
   return {
     "--x": `${(scatter(index, 0.618) * 100).toFixed(2)}%`,
-    "--size": `${(5 + depth * 7).toFixed(1)}px`,
+    "--size": `${(2.5 + depth * 3.5).toFixed(1)}px`,
     "--strength": (0.4 + depth * 0.5).toFixed(2),
     "--fall": `${fall.toFixed(1)}s`,
     // Negative, so the sky is already full on the first frame.
@@ -21,13 +21,16 @@ const flakes = Array.from({ length: FLAKES }, (_, index) => {
   } as CSSProperties;
 });
 
-/** Falling snow behind every page. The stylesheet moves it and can hide it. */
+/** Falling snow behind every page, and the drift where the page ends. */
 export function Snow() {
   return (
-    <div aria-hidden="true" className="snow">
-      {flakes.map((style, index) => (
-        <span key={index} style={style} />
-      ))}
-    </div>
+    <>
+      <div aria-hidden="true" className="snow">
+        {flakes.map((style, index) => (
+          <span key={index} style={style} />
+        ))}
+      </div>
+      <div aria-hidden="true" className="snow-drift" />
+    </>
   );
 }
